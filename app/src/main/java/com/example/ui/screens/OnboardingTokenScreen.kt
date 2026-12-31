@@ -95,7 +95,9 @@ fun OnboardingTokenScreen(
                 mode = if (validating) PresenceMode.LISTENING else PresenceMode.IDLE,
                 amplitude = if (validating) 0.35f else 0.1f,
                 reducedMotion = reducedMotion,
-                onClick = {}
+                onClick = {},
+                orbSize = 176.dp,
+                showFloorReflection = false
             )
 
             Spacer(modifier = Modifier.height(22.dp))

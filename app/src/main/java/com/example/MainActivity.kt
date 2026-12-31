@@ -5,6 +5,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -15,7 +16,6 @@ import androidx.biometric.BiometricPrompt
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -23,12 +23,10 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.GraphicEq
@@ -38,6 +36,7 @@ import androidx.compose.material.icons.filled.ViewCarousel
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Key
+import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.ViewCarousel
 import androidx.compose.material.icons.outlined.WarningAmber
@@ -45,14 +44,15 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
-import androidx.compose.material3.NavigationRail
-import androidx.compose.material3.NavigationRailItem
-import androidx.compose.material3.NavigationRailItemDefaults
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.NavigationDrawerItem
+import androidx.compose.material3.NavigationDrawerItemDefaults
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
@@ -61,17 +61,20 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -88,14 +91,17 @@ import com.example.ui.screens.OnboardingTokenScreen
 import com.example.ui.screens.PrivilegesConsentScreen
 import com.example.ui.theater.ReportTheaterScreen
 import com.example.ui.theme.AmberAttention
+import com.example.ui.theme.CapitainTheme
 import com.example.ui.theme.CrimsonRisk
 import com.example.ui.theme.CyanDeepContainer
 import com.example.ui.theme.CyanPresence
+import com.example.ui.theme.EmeraldNominal
 import com.example.ui.theme.ObsidianElevated
 import com.example.ui.theme.ObsidianOutline
 import com.example.ui.theme.ObsidianSurface
 import com.example.ui.theme.ObsidianVoid
-import com.example.ui.theme.CapitainTheme
+import com.example.ui.theme.TitaniumPrimary
+import kotlinx.coroutines.launch
 
 class MainActivity : FragmentActivity() {
     private val viewModel: CapitainViewModel by viewModels()
@@ -173,11 +179,20 @@ private fun CapitainRoot(
     val auditLogs by viewModel.auditLogs.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
+    val drawerState = rememberDrawerState(DrawerValue.Closed)
+    val scope = rememberCoroutineScope()
     val sensitiveVisible = uiState.destination == AppDestination.THEATER && uiState.activeReport?.isSensitive == true
 
     DisposableEffect(sensitiveVisible) {
         onSetSecureFlag(sensitiveVisible)
         onDispose { onSetSecureFlag(false) }
+    }
+
+    BackHandler(enabled = drawerState.isOpen) {
+        scope.launch { drawerState.close() }
+    }
+    BackHandler(enabled = !drawerState.isOpen && uiState.destination != AppDestination.COMMAND) {
+        viewModel.navigate(AppDestination.COMMAND)
     }
 
     LaunchedEffect(uiState.statusMessage) {
@@ -227,98 +242,120 @@ private fun CapitainRoot(
             return@EdgeAuraFrame
         }
 
-        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-            val useRail = maxWidth >= 680.dp
+        ModalNavigationDrawer(
+            drawerState = drawerState,
+            drawerContent = {
+                ModalDrawerSheet(
+                    drawerContainerColor = ObsidianSurface,
+                    drawerContentColor = TitaniumPrimary,
+                    modifier = Modifier.width(292.dp)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 16.dp, vertical = 20.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.app_name),
+                            style = MaterialTheme.typography.titleLarge,
+                            color = TitaniumPrimary
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = if (uiState.hasToken) uiState.activeModel else "SIN TOKEN OPENROUTER",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (uiState.hasToken) CyanPresence else AmberAttention
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = shizukuSnapshot.transportLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (shizukuSnapshot.isConnected) EmeraldNominal else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
 
-            Scaffold(
-                containerColor = ObsidianVoid,
-                contentWindowInsets = WindowInsets.safeDrawing,
-                snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
-                bottomBar = {
-                    if (!useRail) {
-                        NavigationBar(
-                            containerColor = ObsidianSurface,
-                            windowInsets = WindowInsets.navigationBars
+                        Spacer(modifier = Modifier.height(16.dp))
+                        HorizontalDivider(color = ObsidianOutline)
+                        Spacer(modifier = Modifier.height(12.dp))
+
+                        AppDestination.entries.forEach { dest ->
+                            val selected = uiState.destination == dest
+                            NavigationDrawerItem(
+                                selected = selected,
+                                onClick = {
+                                    viewModel.navigate(dest)
+                                    scope.launch { drawerState.close() }
+                                },
+                                icon = {
+                                    Icon(
+                                        imageVector = destinationIcon(dest, selected),
+                                        contentDescription = destinationLabel(dest)
+                                    )
+                                },
+                                label = {
+                                    Text(
+                                        text = destinationLabel(dest),
+                                        style = MaterialTheme.typography.titleMedium
+                                    )
+                                },
+                                colors = NavigationDrawerItemDefaults.colors(
+                                    selectedContainerColor = CyanDeepContainer,
+                                    selectedIconColor = CyanPresence,
+                                    selectedTextColor = TitaniumPrimary,
+                                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                ),
+                                modifier = Modifier
+                                    .padding(vertical = 2.dp)
+                                    .testTag("drawer_${dest.name.lowercase()}")
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.weight(1f))
+                        HorizontalDivider(color = ObsidianOutline)
+                        Spacer(modifier = Modifier.height(10.dp))
+                        TextButton(
+                            onClick = {
+                                scope.launch { drawerState.close() }
+                                viewModel.openTokenModal(true)
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("drawer_token_button")
                         ) {
-                            AppDestination.entries.forEach { dest ->
-                                val selected = uiState.destination == dest
-                                NavigationBarItem(
-                                    selected = selected,
-                                    onClick = { viewModel.navigate(dest) },
-                                    icon = {
-                                        Icon(
-                                            imageVector = destinationIcon(dest, selected),
-                                            contentDescription = destinationLabel(dest)
-                                        )
-                                    },
-                                    label = {
-                                        Text(
-                                            text = destinationLabel(dest),
-                                            style = MaterialTheme.typography.labelSmall
-                                        )
-                                    },
-                                    colors = NavigationBarItemDefaults.colors(
-                                        selectedIconColor = CyanPresence,
-                                        selectedTextColor = CyanPresence,
-                                        indicatorColor = CyanDeepContainer,
-                                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
-                                    ),
-                                    modifier = Modifier.testTag("nav_${dest.name.lowercase()}")
-                                )
-                            }
+                            Icon(Icons.Outlined.Key, contentDescription = null, tint = CyanPresence, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(stringResource(R.string.settings_token_manage), color = TitaniumPrimary)
                         }
                     }
                 }
+            }
+        ) {
+            Scaffold(
+                containerColor = ObsidianVoid,
+                contentWindowInsets = WindowInsets.safeDrawing,
+                snackbarHost = { SnackbarHost(hostState = snackbarHostState) }
             ) { innerPadding ->
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(innerPadding)
                 ) {
-                    if (useRail) {
-                        NavigationRail(
-                            containerColor = ObsidianSurface,
-                            modifier = Modifier.windowInsetsPadding(WindowInsets.navigationBars)
-                        ) {
-                            Spacer(modifier = Modifier.height(12.dp))
-                            AppDestination.entries.forEach { dest ->
-                                val selected = uiState.destination == dest
-                                NavigationRailItem(
-                                    selected = selected,
-                                    onClick = { viewModel.navigate(dest) },
-                                    icon = {
-                                        Icon(
-                                            imageVector = destinationIcon(dest, selected),
-                                            contentDescription = destinationLabel(dest)
-                                        )
-                                    },
-                                    label = {
-                                        Text(
-                                            text = destinationLabel(dest),
-                                            style = MaterialTheme.typography.labelSmall
-                                        )
-                                    },
-                                    colors = NavigationRailItemDefaults.colors(
-                                        selectedIconColor = CyanPresence,
-                                        selectedTextColor = CyanPresence,
-                                        indicatorColor = CyanDeepContainer,
-                                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
-                                    ),
-                                    modifier = Modifier.testTag("rail_${dest.name.lowercase()}")
-                                )
-                            }
-                        }
+                    if (uiState.destination != AppDestination.COMMAND) {
+                        SecondarySectionTopBar(
+                            title = destinationLabel(uiState.destination),
+                            onOpenMenu = { scope.launch { drawerState.open() } },
+                            onOpenSettings = { viewModel.openTokenModal(true) }
+                        )
                     }
 
-                    Box(modifier = Modifier.weight(1f).fillMaxSize()) {
+                    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                         when (uiState.destination) {
                             AppDestination.COMMAND -> CommandScreen(
                                 uiState = uiState,
                                 shizukuSnapshot = shizukuSnapshot,
                                 amplitude = amplitude,
                                 conversation = conversation,
+                                onOpenMenu = { scope.launch { drawerState.open() } },
                                 onSubmitPrompt = { viewModel.submitPrompt(it) },
                                 onToggleVoice = { requestVoiceToggle() },
                                 onOpenTheater = { viewModel.navigate(AppDestination.THEATER) },
@@ -388,6 +425,48 @@ private fun CapitainRoot(
                     }
                 },
                 onCancel = { viewModel.dismissPendingAction() }
+            )
+        }
+    }
+}
+
+@Composable
+private fun SecondarySectionTopBar(
+    title: String,
+    onOpenMenu: () -> Unit,
+    onOpenSettings: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        IconButton(
+            onClick = onOpenMenu,
+            modifier = Modifier.testTag("secondary_menu_button")
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.Menu,
+                contentDescription = stringResource(R.string.cd_open_menu),
+                tint = TitaniumPrimary
+            )
+        }
+        Text(
+            text = title.uppercase(),
+            style = MaterialTheme.typography.titleMedium,
+            color = TitaniumPrimary
+        )
+        IconButton(
+            onClick = onOpenSettings,
+            modifier = Modifier.testTag("secondary_settings_button")
+        ) {
+            Icon(
+                painter = painterResource(id = R.drawable.ic_hex_settings),
+                contentDescription = stringResource(R.string.cd_settings),
+                tint = TitaniumPrimary,
+                modifier = Modifier.size(24.dp)
             )
         }
     }

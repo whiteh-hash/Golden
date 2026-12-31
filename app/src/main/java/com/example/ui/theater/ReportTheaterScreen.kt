@@ -58,12 +58,20 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import com.example.R
 import com.example.ui.state.ReportDisplayMode
 import com.example.ui.state.ReportPanel
@@ -351,6 +359,9 @@ private fun LandscapeTheaterBody(
 @Composable
 private fun ActivePanelCard(panel: ReportPanel, modifier: Modifier = Modifier) {
     val context = LocalContext.current
+    var imageFailed by remember(panel.imageUrl) { mutableStateOf(false) }
+    val showImage = panel.imageUrl.startsWith("https://") && !imageFailed
+
     Surface(
         modifier = modifier,
         shape = RoundedCornerShape(18.dp),
@@ -360,73 +371,120 @@ private fun ActivePanelCard(panel: ReportPanel, modifier: Modifier = Modifier) {
             color = if (panel.kind == ReportPanelKind.COVER) CyanPresence.copy(alpha = 0.45f) else ObsidianOutline
         )
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(20.dp),
-            verticalArrangement = Arrangement.SpaceBetween
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = panel.eyebrow.uppercase(),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = CyanPresence
-                )
-                Spacer(modifier = Modifier.height(10.dp))
-                Text(
-                    text = panel.headline,
-                    style = if (panel.kind == ReportPanelKind.COVER) {
-                        MaterialTheme.typography.displayMedium
-                    } else {
-                        MaterialTheme.typography.headlineMedium
-                    },
-                    color = MaterialTheme.colorScheme.onBackground
-                )
-                if (panel.metricValue.isNotBlank()) {
-                    Spacer(modifier = Modifier.height(14.dp))
-                    Text(
-                        text = panel.metricValue,
-                        style = MaterialTheme.typography.displayLarge,
-                        color = CyanPresence
+        Column(modifier = Modifier.fillMaxSize()) {
+            if (showImage) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(if (panel.kind == ReportPanelKind.COVER) 210.dp else 176.dp)
+                ) {
+                    AsyncImage(
+                        model = ImageRequest.Builder(context)
+                            .data(panel.imageUrl)
+                            .crossfade(true)
+                            .build(),
+                        contentDescription = panel.headline,
+                        contentScale = ContentScale.Crop,
+                        onError = { imageFailed = true },
+                        modifier = Modifier.fillMaxSize()
                     )
-                }
-                Spacer(modifier = Modifier.height(14.dp))
-                LazyColumn(modifier = Modifier.weight(1f)) {
-                    item {
-                        Text(
-                            text = panel.body,
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.verticalGradient(
+                                    colors = listOf(
+                                        Color.Transparent,
+                                        ObsidianElevated.copy(alpha = 0.35f),
+                                        ObsidianElevated
+                                    )
+                                )
+                            )
+                    )
+                    Text(
+                        text = panel.eyebrow.uppercase(),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = CyanPresence,
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(horizontal = 20.dp, vertical = 10.dp)
+                    )
                 }
             }
 
-            if (panel.referenceUrl.startsWith("https://")) {
-                Spacer(modifier = Modifier.height(12.dp))
-                OutlinedButton(
-                    onClick = {
-                        runCatching {
-                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(panel.referenceUrl)))
-                        }
-                    },
-                    border = BorderStroke(1.dp, CyanPresence.copy(alpha = 0.5f)),
-                    modifier = Modifier.testTag("theater_open_source_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.OpenInNew,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                        tint = CyanPresence
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 20.dp, vertical = if (showImage) 8.dp else 20.dp),
+                verticalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    if (!showImage) {
+                        Text(
+                            text = panel.eyebrow.uppercase(),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = CyanPresence
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                    }
                     Text(
-                        text = Uri.parse(panel.referenceUrl).host ?: panel.referenceUrl,
-                        style = MaterialTheme.typography.labelLarge,
-                        color = CyanPresence,
-                        maxLines = 1,
+                        text = panel.headline,
+                        style = if (panel.kind == ReportPanelKind.COVER) {
+                            MaterialTheme.typography.displayMedium
+                        } else {
+                            MaterialTheme.typography.headlineMedium
+                        },
+                        color = MaterialTheme.colorScheme.onBackground,
+                        maxLines = 3,
                         overflow = TextOverflow.Ellipsis
                     )
+                    if (panel.metricValue.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Text(
+                            text = panel.metricValue,
+                            style = MaterialTheme.typography.displayLarge,
+                            color = CyanPresence
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(12.dp))
+                    LazyColumn(modifier = Modifier.weight(1f)) {
+                        item {
+                            Text(
+                                text = panel.body,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+
+                if (panel.referenceUrl.startsWith("https://")) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    OutlinedButton(
+                        onClick = {
+                            runCatching {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(panel.referenceUrl)))
+                            }
+                        },
+                        border = BorderStroke(1.dp, CyanPresence.copy(alpha = 0.5f)),
+                        modifier = Modifier.testTag("theater_open_source_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.OpenInNew,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                            tint = CyanPresence
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = Uri.parse(panel.referenceUrl).host ?: panel.referenceUrl,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = CyanPresence,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
                 }
             }
         }
@@ -459,6 +517,17 @@ private fun PanelTimelineRow(
                 color = if (selected) CyanPresence else MaterialTheme.colorScheme.onSurfaceVariant
             )
             Spacer(modifier = Modifier.width(10.dp))
+            if (panel.imageUrl.startsWith("https://")) {
+                AsyncImage(
+                    model = panel.imageUrl,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                )
+                Spacer(modifier = Modifier.width(10.dp))
+            }
             Text(
                 text = panel.headline,
                 style = MaterialTheme.typography.bodyMedium,

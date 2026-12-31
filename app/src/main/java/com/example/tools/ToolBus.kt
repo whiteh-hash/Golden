@@ -441,6 +441,7 @@ class ToolBus(
                     .put("url", it.url)
                     .put("snippet", it.snippet)
                     .put("engine", it.engine)
+                    .put("image_url", it.imageUrl)
             )
         }
         val payload = JSONObject()
@@ -486,6 +487,7 @@ class ToolBus(
                     .put("byline", page.byline)
                     .put("engine", page.engine)
                     .put("truncated", page.truncated)
+                    .put("image_url", page.imageUrl)
                     .put("content", page.content)
                     .toString()
                 repository.appendAudit(actor, "web_extract", "url=$url", modelUsed, page.engine.uppercase(), "OK", "${page.content.length} chars")

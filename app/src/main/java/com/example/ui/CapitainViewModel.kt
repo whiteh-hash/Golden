@@ -404,9 +404,32 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
                                                     eyebrow = src.engine,
                                                     headline = src.title,
                                                     body = src.snippet.ifBlank { "Fuente localizada para verificación." },
-                                                    referenceUrl = src.url
+                                                    referenceUrl = src.url,
+                                                    imageUrl = src.imageUrl
                                                 )
                                             )
+                                        }
+                                    } else if (call.name == "web_extract") {
+                                        val obj = runCatching { JSONObject(result.payloadJson) }.getOrNull()
+                                        if (obj != null) {
+                                            val url = obj.optString("url")
+                                            val title = obj.optString("title")
+                                            val img = obj.optString("image_url")
+                                            val content = obj.optString("content").take(600)
+                                            if (url.startsWith("https://")) {
+                                                collectedSources.add(title to url)
+                                                reportPanels.add(
+                                                    ReportPanel(
+                                                        id = "ext_${url.hashCode()}",
+                                                        kind = ReportPanelKind.SUMMARY,
+                                                        eyebrow = obj.optString("engine", "extract"),
+                                                        headline = title.ifBlank { url },
+                                                        body = content,
+                                                        referenceUrl = url,
+                                                        imageUrl = img
+                                                    )
+                                                )
+                                            }
                                         }
                                     }
                                     result.payloadJson
@@ -494,7 +517,8 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
                 eyebrow = item.engine,
                 headline = item.title,
                 body = item.snippet.ifBlank { "Enlace recuperado para lectura directa." },
-                referenceUrl = item.url
+                referenceUrl = item.url,
+                imageUrl = item.imageUrl
             )
         }
         val summary = "Recuperé ${res.results.size} fuentes reales mediante ${res.engineUsed}."
@@ -737,12 +761,14 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
         extraPanels: List<ReportPanel>,
         navigateToTheater: Boolean
     ) {
+        val leadImage = extraPanels.firstOrNull { it.imageUrl.startsWith("https://") }?.imageUrl.orEmpty()
         val cover = ReportPanel(
             id = "cover_${System.currentTimeMillis()}",
             kind = ReportPanelKind.COVER,
             eyebrow = "Informe Cine",
             headline = title,
-            body = summary
+            body = summary,
+            imageUrl = leadImage
         )
         val panels = listOf(cover) + extraPanels
         val autoMode = ReportModeSelector.selectMode(panels)
@@ -816,7 +842,17 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
 
     private suspend fun buildConversationMessages(newInput: String): JSONArray {
         val messages = JSONArray()
-        messages.put(JSONObject().put("role", "system").put("content", PersonaContract.SYSTEM_PROMPT))
+        val snap = shizuku.refreshState()
+        val consentedIds = consents.value.values.filter { it.accepted }.map { it.category }.toSet()
+        val facts = repository.getAllFacts()
+        val systemPrompt = PersonaContract.buildSystemPrompt(
+            shizukuSnapshot = snap,
+            consentedCategoryIds = consentedIds,
+            facts = facts,
+            deviceModel = "${Build.MANUFACTURER} ${Build.MODEL}",
+            androidSdk = Build.VERSION.SDK_INT
+        )
+        messages.put(JSONObject().put("role", "system").put("content", systemPrompt))
         val history = repository.getRecentEpisodes(6)
         history.forEach { ep ->
             messages.put(JSONObject().put("role", "user").put("content", ep.userInput))
@@ -845,7 +881,8 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
                             title = obj.optString("title"),
                             url = url,
                             snippet = obj.optString("snippet"),
-                            engine = obj.optString("engine")
+                            engine = obj.optString("engine"),
+                            imageUrl = obj.optString("image_url")
                         )
                     )
                 }

@@ -161,7 +161,12 @@ class VoiceEngine(private val context: Context) {
 
     fun speak(text: String, onFinished: () -> Unit = {}) {
         onSpeakFinished = onFinished
-        val sanitized = text.replace(Regex("https?://\\S+"), "fuente enlazada").trim()
+        val sanitized = text
+            .replace(Regex("https?://\\S+"), "fuente enlazada")
+            .replace(Regex("[*_`#>~]+"), "")
+            .replace(Regex("^\\s*[-•]\\s+", RegexOption.MULTILINE), "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
         if (sanitized.isBlank() || !ttsReady) {
             onFinished()
             return

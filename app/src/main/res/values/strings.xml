@@ -1,6 +1,6 @@
 <resources>
     <string name="app_name">C.A.P.I.T.A.I.N.</string>
-    <string name="brand_subtitle">Capitaine</string>
+    <string name="brand_subtitle">Tu asistente personal</string>
     <string name="onboarding_headline">Token de acceso</string>
     <string name="onboarding_caption">Conecta OpenRouter para habilitar razonamiento en la nube y herramientas. Se cifra en el almacén de claves del dispositivo.</string>
     <string name="onboarding_token_label">Token de OpenRouter</string>
@@ -16,10 +16,16 @@
     <string name="nav_audit">Registro</string>
     <string name="state_idle">En reposo</string>
     <string name="state_listening">Escuchando</string>
-    <string name="state_speaking">Respondiendo</string>
+    <string name="state_speaking">Hablando</string>
     <string name="state_working">Ejecutando</string>
-    <string name="state_error">Atención requerida</string>
+    <string name="state_error">Atención</string>
     <string name="state_sleep">Silenciado</string>
+    <string name="stage_ready_prompt">Estoy aquí. ¿En qué te ayudo?</string>
+    <string name="stage_action_mute">Silenciar</string>
+    <string name="stage_action_listen">Hablar</string>
+    <string name="stage_action_end">Finalizar</string>
+    <string name="cd_open_menu">Abrir menú</string>
+    <string name="cd_open_console">Abrir consola de texto</string>
     <string name="voice_toggle_start">Activar escucha</string>
     <string name="voice_toggle_stop">Detener escucha</string>
     <string name="voice_service_channel">Escucha continua</string>

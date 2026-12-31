@@ -38,7 +38,8 @@ data class ReportPanel(
     val headline: String,
     val body: String,
     val referenceUrl: String = "",
-    val metricValue: String = ""
+    val metricValue: String = "",
+    val imageUrl: String = ""
 )
 
 data class ReportSession(
