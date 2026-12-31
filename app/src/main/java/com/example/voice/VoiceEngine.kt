@@ -19,6 +19,13 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
 import kotlin.math.sin
 
+data class VoiceOption(
+    val name: String,
+    val label: String,
+    val localeTag: String,
+    val isOffline: Boolean
+)
+
 class VoiceEngine(private val context: Context) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var speechRecognizer: SpeechRecognizer? = null
@@ -27,11 +34,14 @@ class VoiceEngine(private val context: Context) {
     private var envelopeTicker: Runnable? = null
     private var envelopePhase = 0f
 
+    @Volatile private var preferredVoiceName = ""
+    @Volatile private var speechRate = 1.04f
+    @Volatile private var speechPitch = 1.0f
+    @Volatile private var preferOfflineStt = false
+
     private val sessionSeq = AtomicInteger(0)
-    @Volatile
-    private var activeSessionId = 0
-    @Volatile
-    private var activeLastUtteranceId = ""
+    @Volatile private var activeSessionId = 0
+    @Volatile private var activeLastUtteranceId = ""
     private val utteranceTextMap = ConcurrentHashMap<String, String>()
 
     private val _amplitude = MutableStateFlow(0f)
@@ -45,6 +55,9 @@ class VoiceEngine(private val context: Context) {
 
     private val _activeSpokenSegment = MutableStateFlow("")
     val activeSpokenSegment: StateFlow<String> = _activeSpokenSegment.asStateFlow()
+
+    private val _availableVoices = MutableStateFlow<List<VoiceOption>>(emptyList())
+    val availableVoices: StateFlow<List<VoiceOption>> = _availableVoices.asStateFlow()
 
     private var onTranscript: ((String) -> Unit)? = null
     private var onSpeechError: ((String) -> Unit)? = null
@@ -60,7 +73,8 @@ class VoiceEngine(private val context: Context) {
                     if (setRes == TextToSpeech.LANG_MISSING_DATA || setRes == TextToSpeech.LANG_NOT_SUPPORTED) {
                         textToSpeech?.setLanguage(Locale.forLanguageTag("es-ES"))
                     }
-                    textToSpeech?.setSpeechRate(1.04f)
+                    refreshVoices()
+                    applyCurrentTtsSettings()
                     textToSpeech?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                         override fun onStart(utteranceId: String?) {
                             val id = utteranceId ?: return
@@ -83,6 +97,43 @@ class VoiceEngine(private val context: Context) {
                         }
                     })
                 }
+            }
+        }
+    }
+
+    fun applyPreferences(voiceName: String, rate: Float, pitch: Float, preferOfflineStt: Boolean) {
+        preferredVoiceName = voiceName.trim()
+        speechRate = rate.coerceIn(0.65f, 1.6f)
+        speechPitch = pitch.coerceIn(0.7f, 1.35f)
+        this.preferOfflineStt = preferOfflineStt
+        mainHandler.post { applyCurrentTtsSettings() }
+    }
+
+    fun refreshVoices() {
+        val voices = textToSpeech?.voices ?: return
+        val spanish = voices.filter { it.locale.language.equals("es", ignoreCase = true) }
+        val chosen = if (spanish.isNotEmpty()) spanish else voices.toList()
+        _availableVoices.value = chosen
+            .sortedWith(compareByDescending<android.speech.tts.Voice> { !it.isNetworkConnectionRequired }.thenBy { it.name })
+            .take(18)
+            .map { v ->
+                val offline = !v.isNetworkConnectionRequired
+                VoiceOption(
+                    name = v.name,
+                    label = "${v.locale.displayLanguage} (${v.locale.country.ifBlank { v.locale.language }}) · ${if (offline) "Offline" else "Red"}",
+                    localeTag = v.locale.toLanguageTag(),
+                    isOffline = offline
+                )
+            }
+    }
+
+    private fun applyCurrentTtsSettings() {
+        val tts = textToSpeech ?: return
+        tts.setSpeechRate(speechRate)
+        tts.setPitch(speechPitch)
+        if (preferredVoiceName.isNotBlank()) {
+            tts.voices?.firstOrNull { it.name == preferredVoiceName }?.let { v ->
+                tts.voice = v
             }
         }
     }
@@ -170,7 +221,7 @@ class VoiceEngine(private val context: Context) {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, "es-MX")
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "es-419")
-                putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, false)
+                putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, preferOfflineStt)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
             }
             recognizer.startListening(intent)
@@ -277,26 +328,16 @@ class VoiceEngine(private val context: Context) {
             val buffer = StringBuilder()
             for (sentence in sentences) {
                 if (buffer.isEmpty()) {
-                    if (sentence.length <= 170) {
-                        buffer.append(sentence)
-                    } else {
-                        chunkLongSentence(sentence, 150, out)
-                    }
+                    if (sentence.length <= 170) buffer.append(sentence) else chunkLongSentence(sentence, 150, out)
                 } else if (buffer.length + 1 + sentence.length <= 165) {
                     buffer.append(' ').append(sentence)
                 } else {
                     out.add(buffer.toString())
                     buffer.setLength(0)
-                    if (sentence.length <= 170) {
-                        buffer.append(sentence)
-                    } else {
-                        chunkLongSentence(sentence, 150, out)
-                    }
+                    if (sentence.length <= 170) buffer.append(sentence) else chunkLongSentence(sentence, 150, out)
                 }
             }
-            if (buffer.isNotEmpty()) {
-                out.add(buffer.toString())
-            }
+            if (buffer.isNotEmpty()) out.add(buffer.toString())
         }
         return out
     }

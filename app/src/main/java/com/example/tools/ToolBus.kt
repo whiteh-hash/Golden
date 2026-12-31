@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.media.AudioManager
 import android.os.Build
 import android.provider.Settings
+import com.example.data.ActionUndoManager
 import com.example.data.CapitainRepository
 import com.example.scraper.WebScraperEngine
 import com.example.shizuku.ShizukuGateway
@@ -32,7 +33,9 @@ class ToolBus(
     private val context: Context,
     private val shizuku: ShizukuGateway,
     private val scraper: WebScraperEngine,
-    private val repository: CapitainRepository
+    private val repository: CapitainRepository,
+    private val deviceHandlers: DeviceToolHandlers,
+    private val undoManager: ActionUndoManager
 ) {
     private val packageRegex = Regex("""^[a-zA-Z0-9._]+$""")
     private val permissionRegex = Regex("""^android\.permission\.[A-Z0-9_]+$""")
@@ -99,64 +102,52 @@ class ToolBus(
             "device_status" -> handleDeviceStatus(actor, modelUsed)
             "set_volume" -> handleSetVolume(args, actor, modelUsed)
             "list_installed_apps" -> handleListInstalledApps(args, actor, modelUsed)
-            "set_brightness" -> runPrivileged(
-                toolName = toolName,
-                argsJson = argsJson,
-                category = ConsentCategory.SYSTEM_SETTINGS,
-                risk = RiskLevel.LOW,
-                actor = actor,
-                modelUsed = modelUsed,
-                confirmed = confirmed,
-                summaryTitle = "Ajustar brillo"
-            ) {
+            "get_weather" -> deviceHandlers.handleWeather(args, actor, modelUsed)
+            "set_flashlight" -> deviceHandlers.handleFlashlight(args, actor, modelUsed)
+            "set_alarm" -> deviceHandlers.handleAlarm(args, actor, modelUsed)
+            "start_timer" -> deviceHandlers.handleTimer(args, actor, modelUsed)
+            "add_task" -> deviceHandlers.handleAddTask(args, actor, modelUsed)
+            "list_tasks" -> deviceHandlers.handleListTasks(actor, modelUsed)
+            "add_note" -> deviceHandlers.handleAddNote(args, actor, modelUsed)
+            "search_memory" -> deviceHandlers.handleSearchMemory(args, actor, modelUsed)
+            "get_calendar_events" -> deviceHandlers.handleCalendar(actor, modelUsed)
+            "search_contacts" -> deviceHandlers.handleSearchContacts(args, actor, modelUsed)
+            "open_dialer" -> deviceHandlers.handleOpenDialer(args, actor, modelUsed)
+            "open_sms" -> deviceHandlers.handleOpenSms(args, actor, modelUsed)
+            "media_control" -> deviceHandlers.handleMediaControl(args, actor, modelUsed)
+            "read_recent_notifications" -> deviceHandlers.handleReadNotifications(args, actor, modelUsed)
+            "reply_notification" -> deviceHandlers.handleReplyNotification(args, actor, modelUsed, confirmed)
+            "read_clipboard" -> deviceHandlers.handleReadClipboard(actor, modelUsed)
+            "write_clipboard" -> deviceHandlers.handleWriteClipboard(args, actor, modelUsed)
+            "set_brightness" -> runPrivileged(toolName, argsJson, ConsentCategory.SYSTEM_SETTINGS, RiskLevel.LOW, actor, modelUsed, confirmed, "Ajustar brillo") {
                 val value = args.optInt("value", -1)
                 if (value !in 0..255) return@runPrivileged Result.failure(IllegalArgumentException("Valor fuera de rango 0..255"))
-                shizuku.execArgv(arrayOf("settings", "put", "system", "screen_brightness", value.toString()))
-                    .map { "Brillo ajustado a $value/255." }
+                val prev = runCatching { Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS) }.getOrDefault(-1)
+                shizuku.execArgv(arrayOf("settings", "put", "system", "screen_brightness", value.toString())).map {
+                    if (prev in 0..255) {
+                        undoManager.push("Restaurar brillo a ${(prev * 100) / 255}%", "set_brightness", JSONObject().put("value", prev).toString())
+                    }
+                    "Brillo ajustado a $value/255."
+                }
             }
-            "set_dnd" -> runPrivileged(
-                toolName = toolName,
-                argsJson = argsJson,
-                category = ConsentCategory.SYSTEM_SETTINGS,
-                risk = RiskLevel.LOW,
-                actor = actor,
-                modelUsed = modelUsed,
-                confirmed = confirmed,
-                summaryTitle = "Cambiar No Molestar"
-            ) {
+            "set_dnd" -> runPrivileged(toolName, argsJson, ConsentCategory.SYSTEM_SETTINGS, RiskLevel.LOW, actor, modelUsed, confirmed, "Cambiar No Molestar") {
                 val mode = args.optString("mode").trim().lowercase()
                 if (mode !in allowedDndModes) return@runPrivileged Result.failure(IllegalArgumentException("Modo DND inválido"))
-                shizuku.execArgv(arrayOf("cmd", "notification", "set_dnd", mode))
-                    .map { "Modo No Molestar: $mode." }
+                shizuku.execArgv(arrayOf("cmd", "notification", "set_dnd", mode)).map {
+                    val revertMode = if (mode == "off") "priority" else "off"
+                    undoManager.push("Revertir No Molestar a $revertMode", "set_dnd", JSONObject().put("mode", revertMode).toString())
+                    "Modo No Molestar: $mode."
+                }
             }
-            "get_system_setting" -> runPrivileged(
-                toolName = toolName,
-                argsJson = argsJson,
-                category = ConsentCategory.SYSTEM_SETTINGS,
-                risk = RiskLevel.LOW,
-                actor = actor,
-                modelUsed = modelUsed,
-                confirmed = confirmed,
-                summaryTitle = "Leer ajuste del sistema"
-            ) {
+            "get_system_setting" -> runPrivileged(toolName, argsJson, ConsentCategory.SYSTEM_SETTINGS, RiskLevel.LOW, actor, modelUsed, confirmed, "Leer ajuste del sistema") {
                 val ns = args.optString("namespace").trim().lowercase()
                 val key = args.optString("key").trim().lowercase()
                 if (ns !in allowedReadNamespaces || key !in allowedSettingKeys) {
                     return@runPrivileged Result.failure(SecurityException("Ajuste no incluido en allowlist segura"))
                 }
-                shizuku.execArgv(arrayOf("settings", "get", ns, key))
-                    .map { "$ns/$key = $it" }
+                shizuku.execArgv(arrayOf("settings", "get", ns, key)).map { "$ns/$key = $it" }
             }
-            "set_system_setting" -> runPrivileged(
-                toolName = toolName,
-                argsJson = argsJson,
-                category = ConsentCategory.SYSTEM_SETTINGS,
-                risk = RiskLevel.LOW,
-                actor = actor,
-                modelUsed = modelUsed,
-                confirmed = confirmed,
-                summaryTitle = "Cambiar ajuste del sistema"
-            ) {
+            "set_system_setting" -> runPrivileged(toolName, argsJson, ConsentCategory.SYSTEM_SETTINGS, RiskLevel.LOW, actor, modelUsed, confirmed, "Cambiar ajuste del sistema") {
                 val ns = args.optString("namespace").trim().lowercase()
                 val key = args.optString("key").trim().lowercase()
                 val value = args.optString("value").trim()
@@ -166,172 +157,115 @@ class ToolBus(
                 if (!numericSettingRegex.matches(value)) {
                     return@runPrivileged Result.failure(IllegalArgumentException("El valor debe ser numérico"))
                 }
-                shizuku.execArgv(arrayOf("settings", "put", ns, key, value))
-                    .map { "Ajuste $ns/$key actualizado a $value." }
+                val prev = shizuku.execArgv(arrayOf("settings", "get", ns, key)).getOrNull()?.trim().orEmpty()
+                shizuku.execArgv(arrayOf("settings", "put", ns, key, value)).map {
+                    if (numericSettingRegex.matches(prev)) {
+                        undoManager.push(
+                            "Revertir $key a $prev",
+                            "set_system_setting",
+                            JSONObject().put("namespace", ns).put("key", key).put("value", prev).toString()
+                        )
+                    }
+                    "Ajuste $ns/$key actualizado a $value."
+                }
             }
-            "toggle_wifi" -> runPrivileged(
-                toolName = toolName,
-                argsJson = argsJson,
-                category = ConsentCategory.NETWORK_POWER,
-                risk = RiskLevel.MEDIUM,
-                actor = actor,
-                modelUsed = modelUsed,
-                confirmed = confirmed,
-                summaryTitle = "Conmutar Wi-Fi"
-            ) {
+            "toggle_wifi" -> runPrivileged(toolName, argsJson, ConsentCategory.NETWORK_POWER, RiskLevel.MEDIUM, actor, modelUsed, confirmed, "Conmutar Wi-Fi") {
                 val enabled = args.optBoolean("enabled", true)
-                shizuku.execArgv(arrayOf("svc", "wifi", if (enabled) "enable" else "disable"))
-                    .map { if (enabled) "Wi-Fi activado." else "Wi-Fi desactivado." }
+                shizuku.execArgv(arrayOf("svc", "wifi", if (enabled) "enable" else "disable")).map {
+                    undoManager.push(if (enabled) "Apagar Wi-Fi" else "Encender Wi-Fi", "toggle_wifi", JSONObject().put("enabled", !enabled).toString())
+                    if (enabled) "Wi-Fi activado." else "Wi-Fi desactivado."
+                }
             }
-            "toggle_bluetooth" -> runPrivileged(
-                toolName = toolName,
-                argsJson = argsJson,
-                category = ConsentCategory.NETWORK_POWER,
-                risk = RiskLevel.MEDIUM,
-                actor = actor,
-                modelUsed = modelUsed,
-                confirmed = confirmed,
-                summaryTitle = "Conmutar Bluetooth"
-            ) {
+            "toggle_bluetooth" -> runPrivileged(toolName, argsJson, ConsentCategory.NETWORK_POWER, RiskLevel.MEDIUM, actor, modelUsed, confirmed, "Conmutar Bluetooth") {
                 val enabled = args.optBoolean("enabled", true)
-                shizuku.execArgv(arrayOf("svc", "bluetooth_manager", if (enabled) "enable" else "disable"))
-                    .map { if (enabled) "Bluetooth activado." else "Bluetooth desactivado." }
+                shizuku.execArgv(arrayOf("svc", "bluetooth_manager", if (enabled) "enable" else "disable")).map {
+                    undoManager.push(if (enabled) "Apagar Bluetooth" else "Encender Bluetooth", "toggle_bluetooth", JSONObject().put("enabled", !enabled).toString())
+                    if (enabled) "Bluetooth activado." else "Bluetooth desactivado."
+                }
             }
-            "battery_whitelist" -> runPrivileged(
-                toolName = toolName,
-                argsJson = argsJson,
-                category = ConsentCategory.NETWORK_POWER,
-                risk = RiskLevel.MEDIUM,
-                actor = actor,
-                modelUsed = modelUsed,
-                confirmed = confirmed,
-                summaryTitle = "Exclusión de batería"
-            ) {
-                val pkg = validatePackage(args.optString("package"))
-                    ?: return@runPrivileged Result.failure(IllegalArgumentException("Paquete inválido"))
-                shizuku.execArgv(arrayOf("dumpsys", "deviceidle", "whitelist", "+$pkg"))
-                    .map { "$pkg añadido a whitelist de energía." }
+            "set_mobile_data" -> runPrivileged(toolName, argsJson, ConsentCategory.NETWORK_POWER, RiskLevel.MEDIUM, actor, modelUsed, confirmed, "Conmutar datos móviles") {
+                val enabled = args.optBoolean("enabled", true)
+                shizuku.execArgv(arrayOf("svc", "data", if (enabled) "enable" else "disable")).map {
+                    if (enabled) "Datos móviles activados." else "Datos móviles desactivados."
+                }
             }
-            "set_standby_bucket" -> runPrivileged(
-                toolName = toolName,
-                argsJson = argsJson,
-                category = ConsentCategory.NETWORK_POWER,
-                risk = RiskLevel.MEDIUM,
-                actor = actor,
-                modelUsed = modelUsed,
-                confirmed = confirmed,
-                summaryTitle = "Cambiar bucket de batería"
-            ) {
-                val pkg = validatePackage(args.optString("package"))
-                    ?: return@runPrivileged Result.failure(IllegalArgumentException("Paquete inválido"))
+            "set_low_power" -> runPrivileged(toolName, argsJson, ConsentCategory.NETWORK_POWER, RiskLevel.MEDIUM, actor, modelUsed, confirmed, "Ahorro de energía") {
+                val enabled = args.optBoolean("enabled", true)
+                shizuku.execArgv(arrayOf("settings", "put", "global", "low_power", if (enabled) "1" else "0")).map {
+                    if (enabled) "Ahorro de energía activado." else "Ahorro de energía desactivado."
+                }
+            }
+            "set_airplane_mode" -> runPrivileged(toolName, argsJson, ConsentCategory.NETWORK_POWER, RiskLevel.HIGH, actor, modelUsed, confirmed, "Modo avión") {
+                val enabled = args.optBoolean("enabled", false)
+                shizuku.execArgv(arrayOf("cmd", "connectivity", "airplane-mode", if (enabled) "enable" else "disable")).map {
+                    if (enabled) "Modo avión activado." else "Modo avión desactivado."
+                }
+            }
+            "battery_whitelist" -> runPrivileged(toolName, argsJson, ConsentCategory.NETWORK_POWER, RiskLevel.MEDIUM, actor, modelUsed, confirmed, "Exclusión de batería") {
+                val pkg = validatePackage(args.optString("package")) ?: return@runPrivileged Result.failure(IllegalArgumentException("Paquete inválido"))
+                shizuku.execArgv(arrayOf("dumpsys", "deviceidle", "whitelist", "+$pkg")).map { "$pkg añadido a whitelist de energía." }
+            }
+            "set_standby_bucket" -> runPrivileged(toolName, argsJson, ConsentCategory.NETWORK_POWER, RiskLevel.MEDIUM, actor, modelUsed, confirmed, "Cambiar bucket de batería") {
+                val pkg = validatePackage(args.optString("package")) ?: return@runPrivileged Result.failure(IllegalArgumentException("Paquete inválido"))
                 val bucket = args.optString("bucket").trim().lowercase()
                 if (bucket !in allowedBuckets || pkg in protectedPackages) {
                     return@runPrivileged Result.failure(SecurityException("Bucket o paquete no permitido"))
                 }
-                shizuku.execArgv(arrayOf("am", "set-standby-bucket", pkg, bucket))
-                    .map { "Bucket de $pkg cambiado a $bucket." }
+                shizuku.execArgv(arrayOf("am", "set-standby-bucket", pkg, bucket)).map { "Bucket de $pkg cambiado a $bucket." }
             }
-            "launch_app" -> runPrivileged(
-                toolName = toolName,
-                argsJson = argsJson,
-                category = ConsentCategory.APPS_PACKAGES,
-                risk = RiskLevel.LOW,
-                actor = actor,
-                modelUsed = modelUsed,
-                confirmed = confirmed,
-                summaryTitle = "Abrir aplicación"
-            ) {
-                val pkg = validatePackage(args.optString("package"))
-                    ?: return@runPrivileged Result.failure(IllegalArgumentException("Paquete inválido"))
+            "launch_app" -> runPrivileged(toolName, argsJson, ConsentCategory.APPS_PACKAGES, RiskLevel.LOW, actor, modelUsed, confirmed, "Abrir aplicación") {
+                val pkg = validatePackage(args.optString("package")) ?: return@runPrivileged Result.failure(IllegalArgumentException("Paquete inválido"))
                 launchPackage(pkg)
             }
-            "stop_app" -> runPrivileged(
-                toolName = toolName,
-                argsJson = argsJson,
-                category = ConsentCategory.APPS_PACKAGES,
-                risk = RiskLevel.MEDIUM,
-                actor = actor,
-                modelUsed = modelUsed,
-                confirmed = confirmed,
-                summaryTitle = "Detener aplicación"
-            ) {
-                val pkg = validatePackage(args.optString("package"))
-                    ?: return@runPrivileged Result.failure(IllegalArgumentException("Paquete inválido"))
+            "stop_app" -> runPrivileged(toolName, argsJson, ConsentCategory.APPS_PACKAGES, RiskLevel.MEDIUM, actor, modelUsed, confirmed, "Detener aplicación") {
+                val pkg = validatePackage(args.optString("package")) ?: return@runPrivileged Result.failure(IllegalArgumentException("Paquete inválido"))
                 if (pkg in protectedPackages || isSensitivePackage(pkg) || pkg == context.packageName) {
                     return@runPrivileged Result.failure(SecurityException("Paquete protegido por política de seguridad"))
                 }
-                shizuku.execArgv(arrayOf("am", "force-stop", pkg))
-                    .map { "Aplicación $pkg detenida." }
+                shizuku.execArgv(arrayOf("am", "force-stop", pkg)).map { "Aplicación $pkg detenida." }
             }
-            "get_foreground_app" -> runPrivileged(
-                toolName = toolName,
-                argsJson = argsJson,
-                category = ConsentCategory.DIAGNOSTICS_CAPTURE,
-                risk = RiskLevel.LOW,
-                actor = actor,
-                modelUsed = modelUsed,
-                confirmed = confirmed,
-                summaryTitle = "Consultar primer plano"
-            ) {
+            "set_app_enabled" -> runPrivileged(toolName, argsJson, ConsentCategory.APPS_PACKAGES, RiskLevel.HIGH, actor, modelUsed, confirmed, "Habilitar o deshabilitar app") {
+                val pkg = validatePackage(args.optString("package")) ?: return@runPrivileged Result.failure(IllegalArgumentException("Paquete inválido"))
+                if (pkg in protectedPackages || isSensitivePackage(pkg) || pkg == context.packageName) {
+                    return@runPrivileged Result.failure(SecurityException("Paquete protegido por política"))
+                }
+                val enabled = args.optBoolean("enabled", true)
+                val argv = if (enabled) arrayOf("pm", "enable", pkg) else arrayOf("pm", "disable-user", "--user", "0", pkg)
+                shizuku.execArgv(argv).map { if (enabled) "$pkg habilitada." else "$pkg deshabilitada." }
+            }
+            "get_app_info" -> runPrivileged(toolName, argsJson, ConsentCategory.APPS_PACKAGES, RiskLevel.LOW, actor, modelUsed, confirmed, "Información de aplicación") {
+                val pkg = validatePackage(args.optString("package")) ?: return@runPrivileged Result.failure(IllegalArgumentException("Paquete inválido"))
+                shizuku.execArgv(arrayOf("dumpsys", "package", pkg)).map { raw ->
+                    raw.lineSequence().filter {
+                        it.contains("versionName=") || it.contains("versionCode=") || it.contains("firstInstallTime=") || it.contains("lastUpdateTime=") || it.contains("targetSdk=")
+                    }.take(10).joinToString("\n").ifBlank { raw.take(500) }
+                }
+            }
+            "get_foreground_app" -> runPrivileged(toolName, argsJson, ConsentCategory.DIAGNOSTICS_CAPTURE, RiskLevel.LOW, actor, modelUsed, confirmed, "Consultar primer plano") {
                 val pkg = shizuku.getForegroundPackage()
                 Result.success(if (pkg.isBlank()) "Sin paquete en primer plano detectable." else "Primer plano: $pkg")
             }
-            "get_battery_info" -> runPrivileged(
-                toolName = toolName,
-                argsJson = argsJson,
-                category = ConsentCategory.DIAGNOSTICS_CAPTURE,
-                risk = RiskLevel.LOW,
-                actor = actor,
-                modelUsed = modelUsed,
-                confirmed = confirmed,
-                summaryTitle = "Diagnóstico de batería"
-            ) {
-                shizuku.execArgv(arrayOf("dumpsys", "battery"))
-                    .map { it.take(900) }
+            "get_battery_info" -> runPrivileged(toolName, argsJson, ConsentCategory.DIAGNOSTICS_CAPTURE, RiskLevel.LOW, actor, modelUsed, confirmed, "Diagnóstico de batería") {
+                shizuku.execArgv(arrayOf("dumpsys", "battery")).map { it.take(900) }
             }
-            "get_ui_dump" -> runPrivileged(
-                toolName = toolName,
-                argsJson = argsJson,
-                category = ConsentCategory.DIAGNOSTICS_CAPTURE,
-                risk = RiskLevel.MEDIUM,
-                actor = actor,
-                modelUsed = modelUsed,
-                confirmed = confirmed,
-                summaryTitle = "Inspeccionar pantalla",
-                guardForeground = true
-            ) {
+            "get_ui_dump" -> runPrivileged(toolName, argsJson, ConsentCategory.DIAGNOSTICS_CAPTURE, RiskLevel.MEDIUM, actor, modelUsed, confirmed, "Inspeccionar pantalla", guardForeground = true) {
                 dumpUiHierarchy()
             }
-            "input_tap" -> runPrivileged(
-                toolName = toolName,
-                argsJson = argsJson,
-                category = ConsentCategory.UI_INPUT,
-                risk = RiskLevel.HIGH,
-                actor = actor,
-                modelUsed = modelUsed,
-                confirmed = confirmed,
-                summaryTitle = "Toque en pantalla",
-                guardForeground = true
-            ) {
+            "capture_screen_meta" -> runPrivileged(toolName, argsJson, ConsentCategory.DIAGNOSTICS_CAPTURE, RiskLevel.MEDIUM, actor, modelUsed, confirmed, "Verificar captura", guardForeground = true) {
+                val path = "/data/local/tmp/capitain_cap.png"
+                val cap = shizuku.execArgv(arrayOf("screencap", "-p", path))
+                if (cap.isFailure) return@runPrivileged cap
+                val sizeOut = shizuku.execArgv(arrayOf("wc", "-c", path)).getOrDefault("0").trim()
+                shizuku.execArgv(arrayOf("rm", "-f", path))
+                Result.success("Captura puntual verificada ($sizeOut bytes) y eliminada temporalmente.")
+            }
+            "input_tap" -> runPrivileged(toolName, argsJson, ConsentCategory.UI_INPUT, RiskLevel.HIGH, actor, modelUsed, confirmed, "Toque en pantalla", guardForeground = true) {
                 val x = args.optInt("x", -1)
                 val y = args.optInt("y", -1)
-                if (x !in 0..4000 || y !in 0..5000) {
-                    return@runPrivileged Result.failure(IllegalArgumentException("Coordenadas fuera de rango"))
-                }
-                shizuku.execArgv(arrayOf("input", "tap", x.toString(), y.toString()))
-                    .map { "Toque enviado en ($x, $y)." }
+                if (x !in 0..4000 || y !in 0..5000) return@runPrivileged Result.failure(IllegalArgumentException("Coordenadas fuera de rango"))
+                shizuku.execArgv(arrayOf("input", "tap", x.toString(), y.toString())).map { "Toque enviado en ($x, $y)." }
             }
-            "input_swipe" -> runPrivileged(
-                toolName = toolName,
-                argsJson = argsJson,
-                category = ConsentCategory.UI_INPUT,
-                risk = RiskLevel.HIGH,
-                actor = actor,
-                modelUsed = modelUsed,
-                confirmed = confirmed,
-                summaryTitle = "Deslizamiento en pantalla",
-                guardForeground = true
-            ) {
+            "input_swipe" -> runPrivileged(toolName, argsJson, ConsentCategory.UI_INPUT, RiskLevel.HIGH, actor, modelUsed, confirmed, "Deslizamiento en pantalla", guardForeground = true) {
                 val x1 = args.optInt("x1", -1)
                 val y1 = args.optInt("y1", -1)
                 val x2 = args.optInt("x2", -1)
@@ -343,98 +277,51 @@ class ToolBus(
                 shizuku.execArgv(arrayOf("input", "swipe", x1.toString(), y1.toString(), x2.toString(), y2.toString(), duration.toString()))
                     .map { "Deslizamiento enviado ($x1,$y1)->($x2,$y2)." }
             }
-            "input_keyevent" -> runPrivileged(
-                toolName = toolName,
-                argsJson = argsJson,
-                category = ConsentCategory.UI_INPUT,
-                risk = RiskLevel.HIGH,
-                actor = actor,
-                modelUsed = modelUsed,
-                confirmed = confirmed,
-                summaryTitle = "Tecla de sistema",
-                guardForeground = true
-            ) {
+            "input_keyevent" -> runPrivileged(toolName, argsJson, ConsentCategory.UI_INPUT, RiskLevel.HIGH, actor, modelUsed, confirmed, "Tecla de sistema", guardForeground = true) {
                 val code = args.optInt("code", -1)
                 if (code !in 1..300) return@runPrivileged Result.failure(IllegalArgumentException("Keyevent inválido"))
-                shizuku.execArgv(arrayOf("input", "keyevent", code.toString()))
-                    .map { "Keyevent $code enviado." }
+                shizuku.execArgv(arrayOf("input", "keyevent", code.toString())).map { "Keyevent $code enviado." }
             }
-            "input_text" -> runPrivileged(
-                toolName = toolName,
-                argsJson = argsJson,
-                category = ConsentCategory.UI_INPUT,
-                risk = RiskLevel.HIGH,
-                actor = actor,
-                modelUsed = modelUsed,
-                confirmed = confirmed,
-                summaryTitle = "Escribir texto ASCII",
-                guardForeground = true
-            ) {
+            "input_text" -> runPrivileged(toolName, argsJson, ConsentCategory.UI_INPUT, RiskLevel.HIGH, actor, modelUsed, confirmed, "Escribir texto ASCII", guardForeground = true) {
                 val raw = args.optString("text")
                 if (!asciiTextRegex.matches(raw) || raw.length > 120) {
                     return@runPrivileged Result.failure(IllegalArgumentException("Texto no permitido por validación ASCII"))
                 }
-                val escaped = raw.replace(" ", "%s")
-                shizuku.execArgv(arrayOf("input", "text", escaped))
-                    .map { "Texto enviado." }
+                shizuku.execArgv(arrayOf("input", "text", raw.replace(" ", "%s"))).map { "Texto enviado." }
             }
-            "grant_permission" -> runPrivileged(
-                toolName = toolName,
-                argsJson = argsJson,
-                category = ConsentCategory.APP_PERMISSIONS,
-                risk = RiskLevel.HIGH,
-                actor = actor,
-                modelUsed = modelUsed,
-                confirmed = confirmed,
-                summaryTitle = "Otorgar permiso"
-            ) {
-                val pkg = validatePackage(args.optString("package"))
-                    ?: return@runPrivileged Result.failure(IllegalArgumentException("Paquete inválido"))
+            "grant_permission" -> runPrivileged(toolName, argsJson, ConsentCategory.APP_PERMISSIONS, RiskLevel.HIGH, actor, modelUsed, confirmed, "Otorgar permiso") {
+                val pkg = validatePackage(args.optString("package")) ?: return@runPrivileged Result.failure(IllegalArgumentException("Paquete inválido"))
                 val perm = args.optString("permission").trim()
-                if (!permissionRegex.matches(perm) || isSensitivePackage(pkg)) {
-                    return@runPrivileged Result.failure(SecurityException("Permiso o paquete rechazado"))
-                }
-                shizuku.execArgv(arrayOf("pm", "grant", pkg, perm))
-                    .map { "Permiso $perm otorgado a $pkg." }
+                if (!permissionRegex.matches(perm) || isSensitivePackage(pkg)) return@runPrivileged Result.failure(SecurityException("Permiso o paquete rechazado"))
+                shizuku.execArgv(arrayOf("pm", "grant", pkg, perm)).map { "Permiso $perm otorgado a $pkg." }
             }
-            "revoke_permission" -> runPrivileged(
-                toolName = toolName,
-                argsJson = argsJson,
-                category = ConsentCategory.APP_PERMISSIONS,
-                risk = RiskLevel.HIGH,
-                actor = actor,
-                modelUsed = modelUsed,
-                confirmed = confirmed,
-                summaryTitle = "Revocar permiso"
-            ) {
-                val pkg = validatePackage(args.optString("package"))
-                    ?: return@runPrivileged Result.failure(IllegalArgumentException("Paquete inválido"))
+            "revoke_permission" -> runPrivileged(toolName, argsJson, ConsentCategory.APP_PERMISSIONS, RiskLevel.HIGH, actor, modelUsed, confirmed, "Revocar permiso") {
+                val pkg = validatePackage(args.optString("package")) ?: return@runPrivileged Result.failure(IllegalArgumentException("Paquete inválido"))
                 val perm = args.optString("permission").trim()
                 if (!permissionRegex.matches(perm) || isSensitivePackage(pkg) || pkg in protectedPackages) {
                     return@runPrivileged Result.failure(SecurityException("Permiso o paquete rechazado"))
                 }
-                shizuku.execArgv(arrayOf("pm", "revoke", pkg, perm))
-                    .map { "Permiso $perm revocado de $pkg." }
+                shizuku.execArgv(arrayOf("pm", "revoke", pkg, perm)).map { "Permiso $perm revocado de $pkg." }
             }
-            "set_appops" -> runPrivileged(
-                toolName = toolName,
-                argsJson = argsJson,
-                category = ConsentCategory.APP_PERMISSIONS,
-                risk = RiskLevel.HIGH,
-                actor = actor,
-                modelUsed = modelUsed,
-                confirmed = confirmed,
-                summaryTitle = "Configurar AppOps"
-            ) {
-                val pkg = validatePackage(args.optString("package"))
-                    ?: return@runPrivileged Result.failure(IllegalArgumentException("Paquete inválido"))
+            "set_appops" -> runPrivileged(toolName, argsJson, ConsentCategory.APP_PERMISSIONS, RiskLevel.HIGH, actor, modelUsed, confirmed, "Configurar AppOps") {
+                val pkg = validatePackage(args.optString("package")) ?: return@runPrivileged Result.failure(IllegalArgumentException("Paquete inválido"))
                 val op = args.optString("op").trim().uppercase()
                 val mode = args.optString("mode").trim().lowercase()
                 if (!appOpRegex.matches(op) || mode !in allowedAppOpModes || isSensitivePackage(pkg)) {
                     return@runPrivileged Result.failure(SecurityException("Operación AppOps rechazada"))
                 }
-                shizuku.execArgv(arrayOf("cmd", "appops", "set", pkg, op, mode))
-                    .map { "AppOps $op=$mode aplicado a $pkg." }
+                shizuku.execArgv(arrayOf("cmd", "appops", "set", pkg, op, mode)).map { "AppOps $op=$mode aplicado a $pkg." }
+            }
+            "get_app_permissions" -> runPrivileged(toolName, argsJson, ConsentCategory.APP_PERMISSIONS, RiskLevel.LOW, actor, modelUsed, confirmed, "Auditar permisos de app") {
+                val pkg = validatePackage(args.optString("package")) ?: return@runPrivileged Result.failure(IllegalArgumentException("Paquete inválido"))
+                shizuku.execArgv(arrayOf("dumpsys", "package", pkg)).map { raw ->
+                    raw.lineSequence()
+                        .filter { it.contains("android.permission.") && it.contains("granted=") }
+                        .map { it.trim() }
+                        .take(30)
+                        .joinToString("\n")
+                        .ifBlank { "Sin permisos runtime listados para $pkg." }
+                }
             }
             else -> {
                 repository.appendAudit(actor, toolName, argsJson, modelUsed, "NONE", "DENIED", "Herramienta no registrada")
@@ -450,13 +337,10 @@ class ToolBus(
         onOpenWindow: (urlOrQuery: String, title: String, kind: String, autoPlay: Boolean) -> Unit
     ): ToolExecutionResult {
         val target = args.optString("url_or_query").trim()
-        if (target.isBlank()) {
-            return ToolExecutionResult.Denied("Falta destino para la ventana interna.")
-        }
+        if (target.isBlank()) return ToolExecutionResult.Denied("Falta destino para la ventana interna.")
         val kind = args.optString("kind", "web").trim().lowercase()
         val autoPlay = args.optBoolean("autoplay", false)
-        val title = args.optString("title").trim()
-            .ifBlank { if (kind == "youtube") "YouTube" else "Ventana web" }
+        val title = args.optString("title").trim().ifBlank { if (kind == "youtube") "YouTube" else "Ventana web" }
         onOpenWindow(target, title, kind, autoPlay)
         repository.appendAudit(actor, "open_in_app_window", "kind=$kind,autoplay=$autoPlay,title=$title", modelUsed, "INAPP_WEBVIEW", "OK", target.take(120))
         return ToolExecutionResult.Completed(
@@ -466,48 +350,24 @@ class ToolBus(
         )
     }
 
-    private suspend fun handleRememberFact(
-        args: JSONObject,
-        actor: String,
-        modelUsed: String
-    ): ToolExecutionResult {
+    private suspend fun handleRememberFact(args: JSONObject, actor: String, modelUsed: String): ToolExecutionResult {
         val key = args.optString("key").trim().lowercase().take(48)
         val value = args.optString("value").trim().take(240)
-        if (key.isBlank() || value.isBlank()) {
-            return ToolExecutionResult.Denied("Clave o valor vacío para memoria.")
-        }
+        if (key.isBlank() || value.isBlank()) return ToolExecutionResult.Denied("Clave o valor vacío para memoria.")
         repository.upsertFact(key, value)
         repository.appendAudit(actor, "remember_fact", "key=$key", modelUsed, "ROOM_DB", "OK", "Dato memorizado")
-        return ToolExecutionResult.Completed(
-            summary = "Guardado en memoria, jefe: $key.",
-            payloadJson = JSONObject().put("key", key).put("value", value).toString(),
-            transport = "ROOM_DB"
-        )
+        return ToolExecutionResult.Completed("Guardado en memoria, jefe: $key.", JSONObject().put("key", key).put("value", value).toString(), "ROOM_DB")
     }
 
-    private suspend fun handleForgetFact(
-        args: JSONObject,
-        actor: String,
-        modelUsed: String
-    ): ToolExecutionResult {
+    private suspend fun handleForgetFact(args: JSONObject, actor: String, modelUsed: String): ToolExecutionResult {
         val key = args.optString("key").trim().lowercase().take(48)
-        if (key.isBlank()) {
-            return ToolExecutionResult.Denied("Falta clave para olvidar.")
-        }
+        if (key.isBlank()) return ToolExecutionResult.Denied("Falta clave para olvidar.")
         repository.forgetFact(key)
         repository.appendAudit(actor, "forget_fact", "key=$key", modelUsed, "ROOM_DB", "OK", "Dato eliminado")
-        return ToolExecutionResult.Completed(
-            summary = "Eliminado de memoria, jefe: $key.",
-            payloadJson = JSONObject().put("key", key).toString(),
-            transport = "ROOM_DB"
-        )
+        return ToolExecutionResult.Completed("Eliminado de memoria, jefe: $key.", JSONObject().put("key", key).toString(), "ROOM_DB")
     }
 
-    private suspend fun handleListInstalledApps(
-        args: JSONObject,
-        actor: String,
-        modelUsed: String
-    ): ToolExecutionResult {
+    private suspend fun handleListInstalledApps(args: JSONObject, actor: String, modelUsed: String): ToolExecutionResult {
         val query = args.optString("query").trim().lowercase()
         val pm = context.packageManager
         val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
@@ -528,7 +388,6 @@ class ToolBus(
                 items[pkg] = label
             }
         }
-
         var transport = "STANDARD_API"
         if (items.size < 5 && repository.isConsentAccepted(ConsentCategory.APPS_PACKAGES.id) && shizuku.snapshot.value.isConnected) {
             shizuku.execArgv(arrayOf("pm", "list", "packages", "-3")).getOrNull()?.let { raw ->
@@ -540,22 +399,11 @@ class ToolBus(
                     .forEach { pkg -> items.putIfAbsent(pkg, pkg) }
             }
         }
-
         val arr = JSONArray()
-        items.entries.take(35).forEach { (pkg, label) ->
-            arr.put(JSONObject().put("name", label).put("package", pkg))
-        }
-        val payload = JSONObject()
-            .put("query", query)
-            .put("count", arr.length())
-            .put("apps", arr)
-            .toString()
+        items.entries.take(35).forEach { (pkg, label) -> arr.put(JSONObject().put("name", label).put("package", pkg)) }
+        val payload = JSONObject().put("query", query).put("count", arr.length()).put("apps", arr).toString()
         repository.appendAudit(actor, "list_installed_apps", "query=$query", modelUsed, transport, "OK", "${arr.length()} apps")
-        return ToolExecutionResult.Completed(
-            summary = "${arr.length()} aplicaciones encontradas.",
-            payloadJson = payload,
-            transport = transport
-        )
+        return ToolExecutionResult.Completed("${arr.length()} aplicaciones encontradas.", payload, transport)
     }
 
     private suspend fun launchPackage(pkg: String): Result<String> {
@@ -567,19 +415,12 @@ class ToolBus(
                 "Aplicación $pkg abierta."
             }
         }
-        val resolved = shizuku.execArgv(
-            arrayOf("cmd", "package", "resolve-activity", "--brief", "-c", "android.intent.category.LAUNCHER", pkg)
-        ).getOrNull()
-        val component = resolved
-            ?.lineSequence()
-            ?.map { it.trim() }
-            ?.lastOrNull { it.contains("/") && !it.startsWith("No ") }
+        val resolved = shizuku.execArgv(arrayOf("cmd", "package", "resolve-activity", "--brief", "-c", "android.intent.category.LAUNCHER", pkg)).getOrNull()
+        val component = resolved?.lineSequence()?.map { it.trim() }?.lastOrNull { it.contains("/") && !it.startsWith("No ") }
         if (component != null && component.startsWith("$pkg/")) {
-            return shizuku.execArgv(arrayOf("am", "start", "-n", component))
-                .map { "Aplicación $pkg abierta vía Shizuku." }
+            return shizuku.execArgv(arrayOf("am", "start", "-n", component)).map { "Aplicación $pkg abierta vía Shizuku." }
         }
-        return shizuku.execArgv(arrayOf("monkey", "-p", pkg, "-c", "android.intent.category.LAUNCHER", "1"))
-            .map { "Aplicación $pkg iniciada vía Shizuku." }
+        return shizuku.execArgv(arrayOf("monkey", "-p", pkg, "-c", "android.intent.category.LAUNCHER", "1")).map { "Aplicación $pkg iniciada vía Shizuku." }
     }
 
     private suspend fun dumpUiHierarchy(): Result<String> {
@@ -602,93 +443,44 @@ class ToolBus(
                 val y1 = b.groupValues[2].toIntOrNull() ?: return@forEach
                 val x2 = b.groupValues[3].toIntOrNull() ?: return@forEach
                 val y2 = b.groupValues[4].toIntOrNull() ?: return@forEach
-                val cx = (x1 + x2) / 2
-                val cy = (y1 + y2) / 2
                 nodes.put(
                     JSONObject()
                         .put("text", text.ifBlank { desc }.take(60))
                         .put("id", resId.substringAfterLast("/").take(40))
                         .put("clickable", clickable)
-                        .put("x", cx)
-                        .put("y", cy)
+                        .put("x", (x1 + x2) / 2)
+                        .put("y", (y1 + y2) / 2)
                 )
             }
             JSONObject().put("elements", nodes).toString()
         }
     }
 
-    private suspend fun handleWebSearch(
-        args: JSONObject,
-        actor: String,
-        modelUsed: String,
-        onProgress: (Float, String) -> Unit
-    ): ToolExecutionResult {
+    private suspend fun handleWebSearch(args: JSONObject, actor: String, modelUsed: String, onProgress: (Float, String) -> Unit): ToolExecutionResult {
         val query = args.optString("query").trim()
         val max = args.optInt("max_results", 6).coerceIn(1, 8)
         val response = scraper.search(query, max, onProgress)
         val arr = JSONArray()
         response.results.forEach {
-            arr.put(
-                JSONObject()
-                    .put("title", it.title)
-                    .put("url", it.url)
-                    .put("snippet", it.snippet)
-                    .put("engine", it.engine)
-                    .put("image_url", it.imageUrl)
-            )
+            arr.put(JSONObject().put("title", it.title).put("url", it.url).put("snippet", it.snippet).put("engine", it.engine).put("image_url", it.imageUrl))
         }
-        val payload = JSONObject()
-            .put("query", response.query)
-            .put("engine", response.engineUsed)
-            .put("from_cache", response.fromCache)
-            .put("warning", response.warning ?: "")
-            .put("results", arr)
-            .toString()
-        repository.appendAudit(
-            actor,
-            "web_search",
-            "query=$query,max=$max",
-            modelUsed,
-            "SCRAPER_${response.engineUsed.uppercase()}",
-            if (response.results.isNotEmpty()) "OK" else "EMPTY",
-            "${response.results.size} resultados"
-        )
+        val payload = JSONObject().put("query", response.query).put("engine", response.engineUsed).put("from_cache", response.fromCache).put("warning", response.warning ?: "").put("results", arr).toString()
+        repository.appendAudit(actor, "web_search", "query=$query,max=$max", modelUsed, "SCRAPER_${response.engineUsed.uppercase()}", if (response.results.isNotEmpty()) "OK" else "EMPTY", "${response.results.size} resultados")
         return ToolExecutionResult.Completed(
-            summary = if (response.results.isEmpty()) {
-                "Sin resultados para \"$query\" (${response.warning.orEmpty()})."
-            } else {
-                "${response.results.size} fuentes obtenidas vía ${response.engineUsed}."
-            },
-            payloadJson = payload,
-            transport = response.engineUsed
+            if (response.results.isEmpty()) "Sin resultados para \"$query\" (${response.warning.orEmpty()})." else "${response.results.size} fuentes obtenidas vía ${response.engineUsed}.",
+            payload,
+            response.engineUsed
         )
     }
 
-    private suspend fun handleWebExtract(
-        args: JSONObject,
-        actor: String,
-        modelUsed: String,
-        onProgress: (Float, String) -> Unit
-    ): ToolExecutionResult {
+    private suspend fun handleWebExtract(args: JSONObject, actor: String, modelUsed: String, onProgress: (Float, String) -> Unit): ToolExecutionResult {
         val url = args.optString("url").trim()
         val result = scraper.extractArticle(url, true, onProgress)
         return result.fold(
             onSuccess = { page ->
-                val payload = JSONObject()
-                    .put("url", page.url)
-                    .put("title", page.title)
-                    .put("byline", page.byline)
-                    .put("engine", page.engine)
-                    .put("truncated", page.truncated)
-                    .put("image_url", page.imageUrl)
-                    .put("content", page.content)
-                    .toString()
+                val payload = JSONObject().put("url", page.url).put("title", page.title).put("byline", page.byline).put("engine", page.engine).put("truncated", page.truncated).put("image_url", page.imageUrl).put("content", page.content).toString()
                 repository.appendAudit(actor, "web_extract", "url=$url", modelUsed, page.engine.uppercase(), "OK", "${page.content.length} chars")
-                ToolExecutionResult.Completed(
-                    summary = "Extracto obtenido de ${page.title} (${page.content.length} caracteres).",
-                    payloadJson = payload,
-                    transport = page.engine
-                )
+                ToolExecutionResult.Completed("Extracto obtenido de ${page.title} (${page.content.length} caracteres).", payload, page.engine)
             },
             onFailure = { error ->
                 val msg = error.message ?: "Error al extraer URL"
@@ -700,9 +492,7 @@ class ToolBus(
 
     private suspend fun handleDeviceStatus(actor: String, modelUsed: String): ToolExecutionResult {
         val snap = shizuku.refreshState()
-        val brightness = runCatching {
-            Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS)
-        }.getOrDefault(-1)
+        val brightness = runCatching { Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS) }.getOrDefault(-1)
         val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         val musicVol = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
         val musicMax = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
@@ -717,33 +507,22 @@ class ToolBus(
             .put("media_volume_pct", musicPct)
             .toString()
         repository.appendAudit(actor, "device_status", "{}", modelUsed, "STANDARD_API", "OK", snap.status.name)
-        return ToolExecutionResult.Completed(
-            summary = "Dispositivo ${Build.MODEL}, volumen multimedia $musicPct%, Shizuku: ${snap.detail}.",
-            payloadJson = payload,
-            transport = "STANDARD_API"
-        )
+        return ToolExecutionResult.Completed("Dispositivo ${Build.MODEL}, volumen multimedia $musicPct%, Shizuku: ${snap.detail}.", payload, "STANDARD_API")
     }
 
     private suspend fun handleSetVolume(args: JSONObject, actor: String, modelUsed: String): ToolExecutionResult {
         val stream = args.optInt("stream", AudioManager.STREAM_MUSIC)
-        val allowedStreams = setOf(
-            AudioManager.STREAM_MUSIC,
-            AudioManager.STREAM_RING,
-            AudioManager.STREAM_ALARM,
-            AudioManager.STREAM_NOTIFICATION
-        )
+        val allowedStreams = setOf(AudioManager.STREAM_MUSIC, AudioManager.STREAM_RING, AudioManager.STREAM_ALARM, AudioManager.STREAM_NOTIFICATION)
         val safeStream = if (stream in allowedStreams) stream else AudioManager.STREAM_MUSIC
         val pct = args.optInt("percent", -1).coerceIn(0, 100)
         val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        val max = audio.getStreamMaxVolume(safeStream)
+        val max = audio.getStreamMaxVolume(safeStream).coerceAtLeast(1)
+        val prevPct = (audio.getStreamVolume(safeStream) * 100) / max
         val target = (pct * max) / 100
         audio.setStreamVolume(safeStream, target, 0)
+        undoManager.push("Restaurar volumen a $prevPct%", "set_volume", JSONObject().put("stream", safeStream).put("percent", prevPct).toString())
         repository.appendAudit(actor, "set_volume", "stream=$safeStream,percent=$pct", modelUsed, "STANDARD_API", "OK", "target=$target/$max")
-        return ToolExecutionResult.Completed(
-            summary = "Volumen ajustado a $pct%.",
-            payloadJson = JSONObject().put("stream", safeStream).put("percent", pct).toString(),
-            transport = "STANDARD_API"
-        )
+        return ToolExecutionResult.Completed("Volumen ajustado a $pct%.", JSONObject().put("stream", safeStream).put("percent", pct).toString(), "STANDARD_API")
     }
 
     private suspend fun runPrivileged(
@@ -793,11 +572,7 @@ class ToolBus(
         return block().fold(
             onSuccess = { msg ->
                 repository.appendAudit(actor, toolName, argsJson, modelUsed, state.transportLabel, "OK", msg)
-                ToolExecutionResult.Completed(
-                    summary = msg,
-                    payloadJson = JSONObject().put("result", msg).put("transport", state.transportLabel).toString(),
-                    transport = state.transportLabel
-                )
+                ToolExecutionResult.Completed(msg, JSONObject().put("result", msg).put("transport", state.transportLabel).toString(), state.transportLabel)
             },
             onFailure = { err ->
                 val msg = err.message ?: "Error al ejecutar comando"

@@ -19,6 +19,14 @@ data class TokenValidationResult(
     val error: String? = null
 )
 
+data class KeyUsageInfo(
+    val label: String,
+    val usageUsd: Double,
+    val limitUsd: Double,
+    val isFreeTier: Boolean,
+    val latencyMs: Long
+)
+
 data class ToolCallSpec(
     val id: String,
     val name: String,
@@ -79,15 +87,92 @@ class OpenRouterClient {
         }
     }
 
+    suspend fun fetchKeyUsage(token: String): Result<KeyUsageInfo> = withContext(Dispatchers.IO) {
+        val start = System.currentTimeMillis()
+        val request = Request.Builder()
+            .url(AUTH_KEY_URL)
+            .header("Authorization", "Bearer ${token.trim()}")
+            .header("HTTP-Referer", APP_REFERER)
+            .header("X-Title", APP_TITLE)
+            .get()
+            .build()
+        runCatching {
+            client.newCall(request).execute().use { response ->
+                val latency = System.currentTimeMillis() - start
+                val body = response.body?.string().orEmpty()
+                if (!response.isSuccessful) error(extractErrorMessage(body, response.code))
+                val data = JSONObject(body).optJSONObject("data") ?: JSONObject()
+                KeyUsageInfo(
+                    label = data.optString("label").ifBlank { "OpenRouter" },
+                    usageUsd = data.optDouble("usage", 0.0),
+                    limitUsd = if (data.isNull("limit")) -1.0 else data.optDouble("limit", -1.0),
+                    isFreeTier = data.optBoolean("is_free_tier", true),
+                    latencyMs = latency
+                )
+            }
+        }
+    }
+
+    suspend fun probeModelLatency(token: String, model: String): Result<Long> = withContext(Dispatchers.IO) {
+        val messages = JSONArray().put(JSONObject().put("role", "user").put("content", "Responde solo: ok"))
+        val start = System.currentTimeMillis()
+        when (val outcome = executeStreamingCall(token, model, messages, null) {}) {
+            is OpenRouterOutcome.Success -> Result.success(System.currentTimeMillis() - start)
+            is OpenRouterOutcome.Failure -> Result.failure(IllegalStateException("${outcome.message} (HTTP ${outcome.code})"))
+        }
+    }
+
+    suspend fun analyzeImageWithVision(
+        token: String,
+        base64Jpeg: String,
+        prompt: String
+    ): OpenRouterOutcome = withContext(Dispatchers.IO) {
+        val contentArr = JSONArray()
+            .put(JSONObject().put("type", "text").put("text", prompt))
+            .put(
+                JSONObject()
+                    .put("type", "image_url")
+                    .put("image_url", JSONObject().put("url", "data:image/jpeg;base64,$base64Jpeg"))
+            )
+        val messages = JSONArray()
+            .put(
+                JSONObject()
+                    .put("role", "system")
+                    .put("content", "Eres C.A.P.I.T.A.I.N. Analiza la imagen con precisión en español latinoamericano breve, llama al usuario Jefe y no uses emojis.")
+            )
+            .put(JSONObject().put("role", "user").put("content", contentArr))
+
+        var lastCode = 0
+        var lastMessage = "Sin respuesta de visión"
+        for (model in VISION_MODEL_POOL) {
+            val outcome = executeStreamingCall(token, model, messages, null) {}
+            when (outcome) {
+                is OpenRouterOutcome.Success -> return@withContext outcome
+                is OpenRouterOutcome.Failure -> {
+                    lastCode = outcome.code
+                    lastMessage = outcome.message
+                    if (outcome.code == 401 || outcome.code == 403) return@withContext outcome
+                }
+            }
+        }
+        OpenRouterOutcome.Failure(lastCode, lastMessage)
+    }
+
     suspend fun completeWithFailover(
         token: String,
         messages: JSONArray,
         tools: JSONArray?,
+        preferredModel: String = "",
         onStreamDelta: (String) -> Unit = {}
     ): OpenRouterOutcome = withContext(Dispatchers.IO) {
         var lastCode = 0
         var lastMessage = "Sin respuesta de OpenRouter"
-        val pool = if (tools != null && tools.length() > 0) TOOL_MODEL_FAILOVER_POOL else MODEL_FAILOVER_POOL
+        val basePool = if (tools != null && tools.length() > 0) TOOL_MODEL_FAILOVER_POOL else MODEL_FAILOVER_POOL
+        val pool = if (preferredModel.isNotBlank()) {
+            (listOf(preferredModel.trim()) + basePool).distinct()
+        } else {
+            basePool
+        }
         for (model in pool) {
             val outcome = executeStreamingCall(token, model, messages, tools, onStreamDelta)
             when (outcome) {
@@ -232,6 +317,11 @@ class OpenRouterClient {
             "meta-llama/llama-3.3-70b-instruct:free",
             "google/gemini-2.0-flash-exp:free",
             "mistralai/mistral-small-3.1-24b-instruct:free",
+            "openrouter/free"
+        )
+        val VISION_MODEL_POOL = listOf(
+            "google/gemini-2.0-flash-exp:free",
+            "meta-llama/llama-3.2-11b-vision-instruct:free",
             "openrouter/free"
         )
     }

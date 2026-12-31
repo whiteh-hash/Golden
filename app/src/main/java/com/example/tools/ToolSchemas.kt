@@ -16,26 +16,53 @@ object ToolSchemas {
             "list_installed_apps",
             "open_in_app_window",
             "remember_fact",
-            "forget_fact"
+            "forget_fact",
+            "get_weather",
+            "set_flashlight",
+            "set_alarm",
+            "start_timer",
+            "add_task",
+            "list_tasks",
+            "add_note",
+            "search_memory",
+            "get_calendar_events",
+            "search_contacts",
+            "open_dialer",
+            "open_sms",
+            "media_control",
+            "read_recent_notifications",
+            "reply_notification",
+            "read_clipboard",
+            "write_clipboard"
         )
         if (!shizukuConnected) return names
         if (ConsentCategory.SYSTEM_SETTINGS.id in consentedCategories) {
             names.addAll(listOf("set_brightness", "set_dnd", "get_system_setting", "set_system_setting"))
         }
         if (ConsentCategory.NETWORK_POWER.id in consentedCategories) {
-            names.addAll(listOf("toggle_wifi", "toggle_bluetooth", "battery_whitelist", "set_standby_bucket"))
+            names.addAll(
+                listOf(
+                    "toggle_wifi",
+                    "toggle_bluetooth",
+                    "set_mobile_data",
+                    "set_low_power",
+                    "set_airplane_mode",
+                    "battery_whitelist",
+                    "set_standby_bucket"
+                )
+            )
         }
         if (ConsentCategory.APPS_PACKAGES.id in consentedCategories) {
-            names.addAll(listOf("launch_app", "stop_app"))
+            names.addAll(listOf("launch_app", "stop_app", "set_app_enabled", "get_app_info"))
         }
         if (ConsentCategory.DIAGNOSTICS_CAPTURE.id in consentedCategories) {
-            names.addAll(listOf("get_foreground_app", "get_battery_info", "get_ui_dump"))
+            names.addAll(listOf("get_foreground_app", "get_battery_info", "get_ui_dump", "capture_screen_meta"))
         }
         if (ConsentCategory.UI_INPUT.id in consentedCategories) {
             names.addAll(listOf("input_tap", "input_swipe", "input_keyevent", "input_text"))
         }
         if (ConsentCategory.APP_PERMISSIONS.id in consentedCategories) {
-            names.addAll(listOf("grant_permission", "revoke_permission", "set_appops"))
+            names.addAll(listOf("grant_permission", "revoke_permission", "set_appops", "get_app_permissions"))
         }
         return names
     }
@@ -92,6 +119,156 @@ object ToolSchemas {
         )
         array.put(
             toolSchema(
+                name = "get_weather",
+                description = "Obtiene el clima real actual mediante Open-Meteo (ubicación del dispositivo o ciudad).",
+                properties = JSONObject().put("city", propString("Ciudad opcional, vacío para ubicación local")),
+                required = emptyList()
+            )
+        )
+        array.put(
+            toolSchema(
+                name = "set_flashlight",
+                description = "Enciende o apaga la linterna trasera del dispositivo.",
+                properties = JSONObject().put("enabled", propBool("true para encender, false para apagar")),
+                required = listOf("enabled")
+            )
+        )
+        array.put(
+            toolSchema(
+                name = "set_alarm",
+                description = "Crea una alarma en el reloj del sistema.",
+                properties = JSONObject()
+                    .put("hour", propInt("Hora 0 a 23"))
+                    .put("minute", propInt("Minuto 0 a 59"))
+                    .put("label", propString("Etiqueta opcional")),
+                required = listOf("hour", "minute")
+            )
+        )
+        array.put(
+            toolSchema(
+                name = "start_timer",
+                description = "Inicia un temporizador en el reloj del sistema.",
+                properties = JSONObject()
+                    .put("seconds", propInt("Duración en segundos"))
+                    .put("label", propString("Etiqueta opcional")),
+                required = listOf("seconds")
+            )
+        )
+        array.put(
+            toolSchema(
+                name = "add_task",
+                description = "Agrega una tarea o recordatorio local con notificación programada opcional.",
+                properties = JSONObject()
+                    .put("title", propString("Título de la tarea"))
+                    .put("in_minutes", propInt("Minutos para el recordatorio (0 sin alarma)")),
+                required = listOf("title")
+            )
+        )
+        array.put(
+            toolSchema(
+                name = "list_tasks",
+                description = "Lista las tareas y recordatorios locales pendientes.",
+                properties = JSONObject(),
+                required = emptyList()
+            )
+        )
+        array.put(
+            toolSchema(
+                name = "add_note",
+                description = "Guarda una nota rápida dictada o escrita en Room.",
+                properties = JSONObject()
+                    .put("title", propString("Título corto"))
+                    .put("content", propString("Contenido completo"))
+                    .put("tag", propString("Etiqueta opcional")),
+                required = listOf("content")
+            )
+        )
+        array.put(
+            toolSchema(
+                name = "search_memory",
+                description = "Busca en el historial de conversaciones, hechos guardados y notas locales.",
+                properties = JSONObject().put("query", propString("Término de búsqueda")),
+                required = listOf("query")
+            )
+        )
+        array.put(
+            toolSchema(
+                name = "get_calendar_events",
+                description = "Lee los próximos eventos del calendario local si tiene permiso.",
+                properties = JSONObject(),
+                required = emptyList()
+            )
+        )
+        array.put(
+            toolSchema(
+                name = "search_contacts",
+                description = "Busca contactos por nombre si el permiso READ_CONTACTS está concedido.",
+                properties = JSONObject().put("query", propString("Nombre o parte del nombre")),
+                required = listOf("query")
+            )
+        )
+        array.put(
+            toolSchema(
+                name = "open_dialer",
+                description = "Abre el marcador telefónico con el número indicado (sin llamar automáticamente).",
+                properties = JSONObject().put("phone", propString("Número telefónico")),
+                required = listOf("phone")
+            )
+        )
+        array.put(
+            toolSchema(
+                name = "open_sms",
+                description = "Abre un borrador de SMS listo para enviar manualmente.",
+                properties = JSONObject()
+                    .put("phone", propString("Número telefónico"))
+                    .put("message", propString("Texto del mensaje")),
+                required = listOf("phone", "message")
+            )
+        )
+        array.put(
+            toolSchema(
+                name = "media_control",
+                description = "Controla la reproducción multimedia activa del teléfono.",
+                properties = JSONObject().put("action", propString("play_pause, next, previous o stop")),
+                required = listOf("action")
+            )
+        )
+        array.put(
+            toolSchema(
+                name = "read_recent_notifications",
+                description = "Lee las últimas notificaciones no sensibles capturadas por el listener local.",
+                properties = JSONObject().put("limit", propInt("Cantidad entre 1 y 15")),
+                required = emptyList()
+            )
+        )
+        array.put(
+            toolSchema(
+                name = "reply_notification",
+                description = "Responde una notificación activa con soporte RemoteInput (requiere confirmación).",
+                properties = JSONObject()
+                    .put("key", propString("Clave exacta de notificación devuelta por read_recent_notifications"))
+                    .put("message", propString("Texto de respuesta")),
+                required = listOf("key", "message")
+            )
+        )
+        array.put(
+            toolSchema(
+                name = "read_clipboard",
+                description = "Lee el texto actual del portapapeles bajo solicitud explícita.",
+                properties = JSONObject(),
+                required = emptyList()
+            )
+        )
+        array.put(
+            toolSchema(
+                name = "write_clipboard",
+                description = "Copia texto al portapapeles del dispositivo.",
+                properties = JSONObject().put("text", propString("Texto a copiar")),
+                required = listOf("text")
+            )
+        )
+        array.put(
+            toolSchema(
                 name = "device_status",
                 description = "Consulta estado local del dispositivo, brillo actual, volumen multimedia y estado del enlace Shizuku.",
                 properties = JSONObject(),
@@ -111,9 +288,9 @@ object ToolSchemas {
         array.put(
             toolSchema(
                 name = "list_installed_apps",
-                description = "Busca y lista aplicaciones instaladas con su nombre visible y nombre de paquete exacto. Invócala siempre antes de launch_app, stop_app, grant_permission, revoke_permission, battery_whitelist o set_standby_bucket si el usuario dio el nombre común.",
+                description = "Busca y lista aplicaciones instaladas con su nombre visible y nombre de paquete exacto.",
                 properties = JSONObject()
-                    .put("query", propString("Filtro opcional por nombre o paquete (ej. whatsapp, youtube, spotify)")),
+                    .put("query", propString("Filtro opcional por nombre o paquete")),
                 required = emptyList()
             )
         )
@@ -137,17 +314,17 @@ object ToolSchemas {
             array.put(
                 toolSchema(
                     name = "get_system_setting",
-                    description = "Lee un ajuste seguro permitido del sistema (system/global/secure) vía Shizuku.",
+                    description = "Lee un ajuste seguro permitido del sistema vía Shizuku.",
                     properties = JSONObject()
                         .put("namespace", propString("system, global o secure"))
-                        .put("key", propString("Clave permitida, ej. screen_off_timeout, accelerometer_rotation, screen_brightness_mode, font_scale")),
+                        .put("key", propString("Clave permitida")),
                     required = listOf("namespace", "key")
                 )
             )
             array.put(
                 toolSchema(
                     name = "set_system_setting",
-                    description = "Modifica un ajuste seguro permitido del sistema vía Shizuku (tiempo de pantalla, rotación automática, brillo automático, escala de fuente, animaciones, háptica).",
+                    description = "Modifica un ajuste seguro permitido del sistema vía Shizuku.",
                     properties = JSONObject()
                         .put("namespace", propString("system o global"))
                         .put("key", propString("screen_off_timeout, accelerometer_rotation, screen_brightness_mode, font_scale, window_animation_scale, transition_animation_scale, animator_duration_scale o haptic_feedback_enabled"))
@@ -169,6 +346,30 @@ object ToolSchemas {
                 toolSchema(
                     name = "toggle_bluetooth",
                     description = "Activa o desactiva Bluetooth vía Shizuku (requiere confirmación).",
+                    properties = JSONObject().put("enabled", propBool("true para activar, false para desactivar")),
+                    required = listOf("enabled")
+                )
+            )
+            array.put(
+                toolSchema(
+                    name = "set_mobile_data",
+                    description = "Activa o desactiva datos móviles vía Shizuku (requiere confirmación).",
+                    properties = JSONObject().put("enabled", propBool("true para activar, false para desactivar")),
+                    required = listOf("enabled")
+                )
+            )
+            array.put(
+                toolSchema(
+                    name = "set_low_power",
+                    description = "Activa o desactiva el modo ahorro de energía vía Shizuku (requiere confirmación).",
+                    properties = JSONObject().put("enabled", propBool("true para activar, false para desactivar")),
+                    required = listOf("enabled")
+                )
+            )
+            array.put(
+                toolSchema(
+                    name = "set_airplane_mode",
+                    description = "Activa o desactiva modo avión vía Shizuku (requiere confirmación biométrica).",
                     properties = JSONObject().put("enabled", propBool("true para activar, false para desactivar")),
                     required = listOf("enabled")
                 )
@@ -209,6 +410,24 @@ object ToolSchemas {
                     required = listOf("package")
                 )
             )
+            array.put(
+                toolSchema(
+                    name = "set_app_enabled",
+                    description = "Habilita o deshabilita una app de usuario vía Shizuku (requiere confirmación biométrica).",
+                    properties = JSONObject()
+                        .put("package", propString("Nombre exacto de paquete"))
+                        .put("enabled", propBool("true para habilitar, false para deshabilitar")),
+                    required = listOf("package", "enabled")
+                )
+            )
+            array.put(
+                toolSchema(
+                    name = "get_app_info",
+                    description = "Consulta metadatos de versión e instalación de un paquete vía Shizuku.",
+                    properties = JSONObject().put("package", propString("Nombre exacto de paquete")),
+                    required = listOf("package")
+                )
+            )
         }
         if (ConsentCategory.DIAGNOSTICS_CAPTURE.id in consentedCategories) {
             array.put(
@@ -230,7 +449,15 @@ object ToolSchemas {
             array.put(
                 toolSchema(
                     name = "get_ui_dump",
-                    description = "Inspecciona la jerarquía visible actual de pantalla (uiautomator dump) y devuelve elementos interactivos con texto, descripción y coordenadas centrales (x, y) para input_tap.",
+                    description = "Inspecciona la jerarquía visible actual de pantalla (uiautomator dump) y devuelve elementos interactivos con coordenadas centrales (x, y).",
+                    properties = JSONObject(),
+                    required = emptyList()
+                )
+            )
+            array.put(
+                toolSchema(
+                    name = "capture_screen_meta",
+                    description = "Verifica una captura de pantalla puntual vía Shizuku sobre apps no sensibles y devuelve su tamaño y estado.",
                     properties = JSONObject(),
                     required = emptyList()
                 )
@@ -240,7 +467,7 @@ object ToolSchemas {
             array.put(
                 toolSchema(
                     name = "input_tap",
-                    description = "Ejecuta un toque en coordenadas (x, y) sobre aplicaciones no sensibles vía Shizuku (requiere confirmación biométrica). Usa get_ui_dump antes para obtener coordenadas reales.",
+                    description = "Ejecuta un toque en coordenadas (x, y) sobre aplicaciones no sensibles vía Shizuku (requiere confirmación biométrica).",
                     properties = JSONObject()
                         .put("x", propInt("Coordenada X"))
                         .put("y", propInt("Coordenada Y")),
@@ -263,7 +490,7 @@ object ToolSchemas {
             array.put(
                 toolSchema(
                     name = "input_keyevent",
-                    description = "Envía un código de tecla numérico válido (ej. 3=HOME, 4=BACK, 24=VOL_UP, 25=VOL_DOWN, 85=PLAY_PAUSE) vía Shizuku (requiere confirmación biométrica).",
+                    description = "Envía un código de tecla numérico válido vía Shizuku (requiere confirmación biométrica).",
                     properties = JSONObject().put("code", propInt("Código keyevent entre 1 y 300")),
                     required = listOf("code")
                 )
@@ -271,7 +498,7 @@ object ToolSchemas {
             array.put(
                 toolSchema(
                     name = "input_text",
-                    description = "Escribe texto ASCII simple en el campo enfocado de una app no sensible vía Shizuku (requiere confirmación biométrica).",
+                    description = "Escribe texto ASCII simple en el campo enfocado vía Shizuku (requiere confirmación biométrica).",
                     properties = JSONObject().put("text", propString("Texto ASCII de máximo 120 caracteres")),
                     required = listOf("text")
                 )
@@ -281,7 +508,7 @@ object ToolSchemas {
             array.put(
                 toolSchema(
                     name = "grant_permission",
-                    description = "Otorga un permiso en tiempo de ejecución (android.permission.*) a una app no financiera vía Shizuku (requiere confirmación biométrica).",
+                    description = "Otorga un permiso en tiempo de ejecución a una app no financiera vía Shizuku (requiere confirmación biométrica).",
                     properties = JSONObject()
                         .put("package", propString("Nombre exacto de paquete"))
                         .put("permission", propString("Permiso android.permission.NOMBRE")),
@@ -291,7 +518,7 @@ object ToolSchemas {
             array.put(
                 toolSchema(
                     name = "revoke_permission",
-                    description = "Revoca un permiso en tiempo de ejecución (android.permission.*) de una app no financiera vía Shizuku (requiere confirmación biométrica).",
+                    description = "Revoca un permiso en tiempo de ejecución de una app no financiera vía Shizuku (requiere confirmación biométrica).",
                     properties = JSONObject()
                         .put("package", propString("Nombre exacto de paquete"))
                         .put("permission", propString("Permiso android.permission.NOMBRE")),
@@ -301,12 +528,20 @@ object ToolSchemas {
             array.put(
                 toolSchema(
                     name = "set_appops",
-                    description = "Configura una operación AppOps (allow, deny, default, ignore) en una app no financiera vía Shizuku (requiere confirmación biométrica).",
+                    description = "Configura una operación AppOps en una app no financiera vía Shizuku (requiere confirmación biométrica).",
                     properties = JSONObject()
                         .put("package", propString("Nombre exacto de paquete"))
                         .put("op", propString("Nombre AppOps en MAYÚSCULAS"))
                         .put("mode", propString("allow, deny, default o ignore")),
                     required = listOf("package", "op", "mode")
+                )
+            )
+            array.put(
+                toolSchema(
+                    name = "get_app_permissions",
+                    description = "Audita permisos concedidos y denegados de un paquete vía Shizuku.",
+                    properties = JSONObject().put("package", propString("Nombre exacto de paquete")),
+                    required = listOf("package")
                 )
             )
         }

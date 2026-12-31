@@ -11,9 +11,15 @@ import androidx.room.RoomDatabase
         FactEntity::class,
         SearchCacheEntity::class,
         ConsentRecordEntity::class,
-        AuditEntryEntity::class
+        AuditEntryEntity::class,
+        TaskEntity::class,
+        NoteEntity::class,
+        RoutineEntity::class,
+        BookmarkEntity::class,
+        NotificationLogEntity::class,
+        MediaQueueEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class CapitainDatabase : RoomDatabase() {
@@ -22,6 +28,12 @@ abstract class CapitainDatabase : RoomDatabase() {
     abstract fun searchCacheDao(): SearchCacheDao
     abstract fun consentDao(): ConsentDao
     abstract fun auditDao(): AuditDao
+    abstract fun taskDao(): TaskDao
+    abstract fun noteDao(): NoteDao
+    abstract fun routineDao(): RoutineDao
+    abstract fun bookmarkDao(): BookmarkDao
+    abstract fun notificationLogDao(): NotificationLogDao
+    abstract fun mediaQueueDao(): MediaQueueDao
 
     companion object {
         @Volatile

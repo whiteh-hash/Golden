@@ -3,25 +3,48 @@ package com.example.ui
 import android.app.Application
 import android.content.Intent
 import android.content.IntentFilter
+import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
 import android.os.PowerManager
+import android.view.KeyEvent
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.CapitainApp
 import com.example.brain.DeterministicMatch
 import com.example.brain.DeterministicRouter
+import com.example.brain.KeyUsageInfo
 import com.example.brain.OpenRouterOutcome
 import com.example.brain.PersonaContract
 import com.example.data.AuditEntryEntity
+import com.example.data.BookmarkEntity
 import com.example.data.ConsentRecordEntity
-import com.example.scraper.WebResult
+import com.example.data.EpisodeEntity
+import com.example.data.FactEntity
+import com.example.data.MediaQueueEntity
+import com.example.data.NoteEntity
+import com.example.data.NotificationLogEntity
+import com.example.data.RoutineEntity
+import com.example.data.TaskEntity
+import com.example.data.UndoAction
 import com.example.scraper.YouTubeResolver
 import com.example.shizuku.ShizukuSnapshot
+import com.example.system.CalendarContactsEngine
+import com.example.system.CalendarEventItem
+import com.example.system.CapitainNotificationService
+import com.example.system.ContactMatch
+import com.example.system.DiagnosticCheckItem
+import com.example.system.DiagnosticsEngine
+import com.example.system.PodcastEpisode
+import com.example.system.ReminderScheduler
+import com.example.system.SensorSnapshot
+import com.example.system.UpdateCheckResult
+import com.example.system.WeatherReport
 import com.example.tools.ConsentCategory
 import com.example.tools.PendingConfirmation
 import com.example.tools.ToolExecutionResult
+import com.example.ui.screens.SystemSettingsSnapshot
 import com.example.ui.state.AuraPhase
 import com.example.ui.state.AuraState
 import com.example.ui.state.ConversationEntry
@@ -35,6 +58,7 @@ import com.example.ui.windows.FloatingWindowState
 import com.example.ui.windows.InAppUrlResolver
 import com.example.ui.windows.InAppWindowKind
 import com.example.voice.CapitainVoiceService
+import com.example.voice.VoiceOption
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -49,8 +73,11 @@ import org.json.JSONObject
 
 enum class AppDestination {
     COMMAND,
+    AGENDA,
+    MEMORY,
     PRIVILEGES,
-    AUDIT
+    AUDIT,
+    SETTINGS
 }
 
 data class CapitainUiState(
@@ -73,17 +100,33 @@ data class CapitainUiState(
     val activeReport: ReportSession? = null,
     val pendingConfirmation: PendingConfirmation? = null,
     val exportedAuditJson: String? = null,
+    val exportedBackupPayload: String? = null,
+    val diagnosticJson: String? = null,
     val voiceServiceRunning: Boolean = false,
-    val floatingWindows: List<FloatingWindowState> = emptyList()
+    val floatingWindows: List<FloatingWindowState> = emptyList(),
+    val settings: SystemSettingsSnapshot = SystemSettingsSnapshot(),
+    val weather: WeatherReport? = null,
+    val weatherLoading: Boolean = false,
+    val calendarEvents: List<CalendarEventItem> = emptyList(),
+    val contacts: List<ContactMatch> = emptyList(),
+    val podcasts: List<PodcastEpisode> = emptyList(),
+    val diagnostics: List<DiagnosticCheckItem> = emptyList(),
+    val keyUsage: KeyUsageInfo? = null,
+    val modelLatencyText: String = "",
+    val updateResult: UpdateCheckResult? = null
 )
 
 class CapitainViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as CapitainApp
     private val tokenStore = app.tokenStore
     private val repository = app.repository
+    private val undoManager = app.undoManager
     private val shizuku = app.shizukuGateway
     private val scraper = app.scraperEngine
     private val openRouter = app.openRouterClient
+    private val sensorsEngine = app.sensorsEngine
+    private val weatherEngine = app.weatherEngine
+    private val mediaEngine = app.mediaEngine
     private val toolBus = app.toolBus
     private val voice = app.voiceEngine
 
@@ -96,14 +139,35 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
             lastLatencyMs = tokenStore.getLastLatencyMs(),
             callCount = tokenStore.getCallCount(),
             reducedMotion = tokenStore.isReducedMotion(),
-            lowBatteryDisabled = isBatteryConstrained()
+            lowBatteryDisabled = isBatteryConstrained(),
+            settings = loadSettings()
         )
     )
     val uiState: StateFlow<CapitainUiState> = _uiState.asStateFlow()
 
     val amplitude: StateFlow<Float> = voice.amplitude
     val activeSpokenSegment: StateFlow<String> = voice.activeSpokenSegment
+    val availableVoices: StateFlow<List<VoiceOption>> = voice.availableVoices
     val shizukuSnapshot: StateFlow<ShizukuSnapshot> = shizuku.snapshot
+    val sensors: StateFlow<SensorSnapshot> = sensorsEngine.state
+    val latestUndo: StateFlow<UndoAction?> = undoManager.latestUndo
+
+    val rawEpisodes: StateFlow<List<EpisodeEntity>> = repository.recentEpisodes
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val facts: StateFlow<List<FactEntity>> = repository.facts
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val tasks: StateFlow<List<TaskEntity>> = repository.tasks
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val notes: StateFlow<List<NoteEntity>> = repository.notes
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val routines: StateFlow<List<RoutineEntity>> = repository.routines
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val bookmarks: StateFlow<List<BookmarkEntity>> = repository.bookmarks
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val mediaQueue: StateFlow<List<MediaQueueEntity>> = repository.mediaQueue
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val notifications: StateFlow<List<NotificationLogEntity>> = repository.notifications
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val conversation: StateFlow<List<ConversationEntry>> = repository.recentEpisodes
         .map { list ->
@@ -113,7 +177,7 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
                     userText = ep.userInput,
                     assistantText = ep.assistantOutput,
                     modelUsed = ep.modelUsed,
-                    sources = parseSourcesJson(ep.sourcesJson),
+                    sources = CapitainHelpers.parseSourcesJson(ep.sourcesJson),
                     timestamp = ep.timestamp
                 )
             }
@@ -131,8 +195,15 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
     private var auraFadeJob: Job? = null
     private var progressSpeechJob: Job? = null
     private var windowZCounter = 1
+    var onExternalVoiceTrigger: (() -> Unit)? = null
 
     init {
+        CapitainNotificationService.onLiveNotificationSpeak = { phrase ->
+            voice.speakQuickStatus(phrase)
+        }
+        syncShakeListener(_uiState.value.settings.shakeToTalk)
+        refreshDiagnostics()
+
         viewModelScope.launch {
             voice.isListening.collect { listening ->
                 if (listening) {
@@ -153,13 +224,73 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    private fun loadSettings(): SystemSettingsSnapshot = SystemSettingsSnapshot(
+        selectedVoiceName = tokenStore.getSelectedVoiceName(),
+        speechRate = tokenStore.getSpeechRate(),
+        speechPitch = tokenStore.getSpeechPitch(),
+        preferOfflineStt = tokenStore.isPreferOfflineStt(),
+        continuousLoop = tokenStore.isContinuousLoop(),
+        carMode = tokenStore.isCarMode(),
+        quietHoursEnabled = tokenStore.isQuietHoursEnabled(),
+        shakeToTalk = tokenStore.isShakeToTalkEnabled(),
+        strictLocalOnly = tokenStore.isStrictLocalOnly(),
+        accentTheme = tokenStore.getAccentTheme(),
+        highContrast = tokenStore.isHighContrast(),
+        fontScaleBoost = tokenStore.getFontScaleBoost(),
+        reducedMotion = tokenStore.isReducedMotion(),
+        adBlockEnabled = tokenStore.isAdBlockEnabled(),
+        readNotificationsAloud = tokenStore.isReadNotificationsAloud(),
+        defaultCity = tokenStore.getDefaultCity(),
+        githubRepo = tokenStore.getGithubRepo(),
+        preferredModel = tokenStore.getPreferredModelOverride()
+    )
+
+    fun updateSettings(updated: SystemSettingsSnapshot) {
+        tokenStore.setSelectedVoiceName(updated.selectedVoiceName)
+        tokenStore.setSpeechRate(updated.speechRate)
+        tokenStore.setSpeechPitch(updated.speechPitch)
+        tokenStore.setPreferOfflineStt(updated.preferOfflineStt)
+        tokenStore.setContinuousLoop(updated.continuousLoop)
+        tokenStore.setCarMode(updated.carMode)
+        tokenStore.setQuietHoursEnabled(updated.quietHoursEnabled)
+        tokenStore.setShakeToTalkEnabled(updated.shakeToTalk)
+        tokenStore.setStrictLocalOnly(updated.strictLocalOnly)
+        tokenStore.setAccentTheme(updated.accentTheme)
+        tokenStore.setHighContrast(updated.highContrast)
+        tokenStore.setFontScaleBoost(updated.fontScaleBoost)
+        tokenStore.setReducedMotion(updated.reducedMotion)
+        tokenStore.setAdBlockEnabled(updated.adBlockEnabled)
+        tokenStore.setReadNotificationsAloud(updated.readNotificationsAloud)
+        tokenStore.setDefaultCity(updated.defaultCity)
+        tokenStore.setGithubRepo(updated.githubRepo)
+        tokenStore.setPreferredModelOverride(updated.preferredModel)
+
+        voice.applyPreferences(
+            voiceName = updated.selectedVoiceName,
+            rate = updated.speechRate,
+            pitch = updated.speechPitch,
+            preferOfflineStt = updated.preferOfflineStt
+        )
+        syncShakeListener(updated.shakeToTalk)
+        _uiState.value = _uiState.value.copy(settings = updated, reducedMotion = updated.reducedMotion)
+    }
+
+    private fun syncShakeListener(enabled: Boolean) {
+        if (enabled) {
+            sensorsEngine.enableShakeDetection { onExternalVoiceTrigger?.invoke() }
+        } else {
+            sensorsEngine.disableShakeDetection()
+        }
+    }
+
     fun navigate(destination: AppDestination) {
         val current = _uiState.value
         val dimAura = destination == AppDestination.COMMAND && current.activeReport != null && current.aura.phase != AuraPhase.OFF
-        _uiState.value = current.copy(
-            destination = destination,
-            aura = current.aura.copy(dimmed = dimAura)
-        )
+        _uiState.value = current.copy(destination = destination, aura = current.aura.copy(dimmed = dimAura))
+        if (destination == AppDestination.SETTINGS) {
+            voice.refreshVoices()
+            refreshDiagnostics()
+        }
     }
 
     fun openTokenModal(show: Boolean) {
@@ -169,9 +300,7 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
     fun validateAndSaveToken(rawToken: String) {
         val clean = rawToken.trim()
         if (clean.length < 16) {
-            _uiState.value = _uiState.value.copy(
-                tokenError = "El token debe contener al menos 16 caracteres."
-            )
+            _uiState.value = _uiState.value.copy(tokenError = "El token debe contener al menos 16 caracteres.")
             return
         }
         viewModelScope.launch {
@@ -181,15 +310,7 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
                 tokenStore.saveToken(clean)
                 tokenStore.saveValidationMeta(tokenStore.getActiveModel(), result.latencyMs)
                 tokenStore.setOnboardingCompleted(true)
-                repository.appendAudit(
-                    actor = "UI",
-                    toolName = "token_validate",
-                    canonicalArgs = "provider=openrouter",
-                    modelUsed = tokenStore.getActiveModel(),
-                    transport = "HTTPS",
-                    status = "OK",
-                    detail = "${result.label} (${result.latencyMs} ms)"
-                )
+                repository.appendAudit("UI", "token_validate", "provider=openrouter", tokenStore.getActiveModel(), "HTTPS", "OK", "${result.label} (${result.latencyMs} ms)")
                 _uiState.value = _uiState.value.copy(
                     validatingToken = false,
                     onboarded = true,
@@ -202,10 +323,7 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
                     statusMessage = "OpenRouter validado (${result.latencyMs} ms)"
                 )
             } else {
-                _uiState.value = _uiState.value.copy(
-                    validatingToken = false,
-                    tokenError = result.error ?: "No se pudo validar el token."
-                )
+                _uiState.value = _uiState.value.copy(validatingToken = false, tokenError = result.error ?: "No se pudo validar el token.")
             }
         }
     }
@@ -234,16 +352,12 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun toggleReducedMotion(enabled: Boolean) {
-        tokenStore.setReducedMotion(enabled)
-        _uiState.value = _uiState.value.copy(reducedMotion = enabled)
+        updateSettings(_uiState.value.settings.copy(reducedMotion = enabled))
     }
 
     fun toggleVoiceSession(hasRecordPermission: Boolean) {
         if (!hasRecordPermission) {
-            _uiState.value = _uiState.value.copy(
-                presenceMode = PresenceMode.ERROR,
-                statusMessage = "Permiso de micrófono requerido para escuchar."
-            )
+            _uiState.value = _uiState.value.copy(presenceMode = PresenceMode.ERROR, statusMessage = "Permiso de micrófono requerido para escuchar.")
             return
         }
         if (voice.isListening.value) {
@@ -253,19 +367,12 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
             return
         }
         cancelProgressNarration()
-        if (voice.isSpeaking.value) {
-            voice.stopSpeaking()
-        }
+        if (voice.isSpeaking.value) voice.stopSpeaking()
         startVoiceService()
         voice.startListening(
-            onResult = { transcript ->
-                submitPrompt(transcript, actor = "VOICE")
-            },
+            onResult = { transcript -> submitPrompt(transcript, actor = "VOICE") },
             onError = { errorMsg ->
-                _uiState.value = _uiState.value.copy(
-                    presenceMode = PresenceMode.ERROR,
-                    statusMessage = errorMsg
-                )
+                _uiState.value = _uiState.value.copy(presenceMode = PresenceMode.ERROR, statusMessage = errorMsg)
             }
         )
     }
@@ -277,46 +384,64 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
         activeJob?.cancel()
         cancelProgressNarration()
         voice.stopSpeaking()
-        _uiState.value = _uiState.value.copy(
-            lowBatteryDisabled = isBatteryConstrained(),
-            streamingDraft = "",
-            statusMessage = ""
-        )
+        _uiState.value = _uiState.value.copy(lowBatteryDisabled = isBatteryConstrained(), streamingDraft = "", statusMessage = "")
 
         activeJob = viewModelScope.launch {
+            CapitainHelpers.extractImplicitFacts(input).forEach { (k, v) ->
+                repository.upsertFact(k, v)
+            }
+
             val localMatch = DeterministicRouter.tryMatch(input)
-            if (localMatch is DeterministicMatch.LocalAnswer) {
-                repository.addEpisode(input, localMatch.text, "local-rules")
-                speakReply(localMatch.text)
-                return@launch
-            }
-            if (localMatch is DeterministicMatch.InAppWindowRequest) {
-                openInAppWindow(
-                    urlOrQuery = localMatch.urlOrQuery,
-                    title = localMatch.title,
-                    kindHint = localMatch.kind,
-                    autoPlay = localMatch.autoPlay
-                )
-                val reply = if (localMatch.autoPlay) {
-                    "Buscando y reproduciendo ${localMatch.urlOrQuery} dentro de C.A.P.I.T.A.I.N., jefe."
-                } else {
-                    "Listo, jefe. Abriendo ${localMatch.title} aquí mismo dentro de la ventana."
+            when (localMatch) {
+                is DeterministicMatch.LocalAnswer -> {
+                    repository.addEpisode(input, localMatch.text, "local-rules")
+                    speakReply(localMatch.text, actor)
+                    return@launch
                 }
-                repository.addEpisode(input, reply, "local-window")
-                if (!localMatch.autoPlay) {
-                    speakReply(reply)
+                is DeterministicMatch.UndoRequest -> {
+                    undoLastAction()
+                    return@launch
                 }
-                return@launch
+                is DeterministicMatch.WindowCommand -> {
+                    handleWindowCommand(localMatch.action, localMatch.targetHint)
+                    return@launch
+                }
+                is DeterministicMatch.RoutineTrigger -> {
+                    val found = routines.value.firstOrNull { it.name.equals(localMatch.name, ignoreCase = true) }
+                        ?: repository.getAllRoutines().firstOrNull { it.name.equals(localMatch.name, ignoreCase = true) }
+                    if (found != null) runRoutine(found) else speakReply("No encontré la rutina ${localMatch.name}, jefe.", actor)
+                    return@launch
+                }
+                is DeterministicMatch.InAppWindowRequest -> {
+                    openInAppWindow(localMatch.urlOrQuery, localMatch.title, localMatch.kind, localMatch.autoPlay)
+                    val reply = if (localMatch.autoPlay) {
+                        "Buscando y reproduciendo ${localMatch.urlOrQuery} dentro de C.A.P.I.T.A.I.N., jefe."
+                    } else {
+                        "Listo, jefe. Abriendo ${localMatch.title} aquí mismo dentro de la ventana."
+                    }
+                    repository.addEpisode(input, reply, "local-window")
+                    if (!localMatch.autoPlay) speakReply(reply, actor)
+                    return@launch
+                }
+                is DeterministicMatch.ToolRequest -> {
+                    val res = toolBus.execute(localMatch.name, localMatch.argsJson, actor, "local-rules")
+                    handleStandaloneToolResult(input, res, actor)
+                    return@launch
+                }
+                null -> {}
             }
-            if (localMatch is DeterministicMatch.ToolRequest) {
-                val res = toolBus.execute(localMatch.name, localMatch.argsJson, actor, "local-rules")
-                handleStandaloneToolResult(input, res)
+
+            if (_uiState.value.settings.strictLocalOnly) {
+                val msg = "Modo estricto solo local activo. Solo ejecuto órdenes locales o desactívalo en Ajustes."
+                repository.addEpisode(input, msg, "local-only")
+                _uiState.value = _uiState.value.copy(statusMessage = msg)
+                speakReply(msg, actor)
                 return@launch
             }
 
             val token = tokenStore.getToken()
             if (token.isNullOrBlank()) {
-                if (looksLikeWebSearch(input)) {
+                if (CapitainHelpers.looksLikeWebSearch(input)) {
                     runDirectScrapeBriefing(input)
                 } else {
                     _uiState.value = _uiState.value.copy(
@@ -327,14 +452,12 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
                 return@launch
             }
 
-            val needsAura = looksLikeWebSearch(input) || input.contains("informe", ignoreCase = true) || input.contains("briefing", ignoreCase = true)
+            val needsAura = CapitainHelpers.looksLikeWebSearch(input) || input.contains("informe", ignoreCase = true) || input.contains("briefing", ignoreCase = true)
             _uiState.value = _uiState.value.copy(
                 presenceMode = PresenceMode.WORKING,
                 aura = if (needsAura) AuraState(AuraPhase.SEARCHING, 0.14f, "Jefe, estoy en eso...") else AuraState()
             )
-            if (needsAura) {
-                startProgressNarration()
-            }
+            if (needsAura) startProgressNarration()
 
             val snap = shizuku.refreshState()
             val consentedIds = repository.getAcceptedConsentIds()
@@ -350,13 +473,11 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
                     token = token,
                     messages = messages,
                     tools = toolsSchema,
+                    preferredModel = _uiState.value.settings.preferredModel,
                     onStreamDelta = { delta ->
-                        _uiState.value = _uiState.value.copy(
-                            streamingDraft = _uiState.value.streamingDraft + delta
-                        )
+                        _uiState.value = _uiState.value.copy(streamingDraft = _uiState.value.streamingDraft + delta)
                     }
                 )
-
                 when (outcome) {
                     is OpenRouterOutcome.Failure -> {
                         cancelProgressNarration()
@@ -377,12 +498,10 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
                             lastLatencyMs = completion.latencyMs,
                             callCount = tokenStore.getCallCount()
                         )
-
                         if (completion.toolCalls.isEmpty()) {
                             finalText = completion.text
                             break
                         }
-
                         val assistantMsg = JSONObject()
                             .put("role", "assistant")
                             .put("content", if (completion.text.isBlank()) JSONObject.NULL else completion.text)
@@ -394,12 +513,7 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
                                             JSONObject()
                                                 .put("id", call.id)
                                                 .put("type", "function")
-                                                .put(
-                                                    "function",
-                                                    JSONObject()
-                                                        .put("name", call.name)
-                                                        .put("arguments", call.argumentsJson)
-                                                )
+                                                .put("function", JSONObject().put("name", call.name).put("arguments", call.argumentsJson))
                                         )
                                     }
                                 }
@@ -409,15 +523,10 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
                         var haltedForConfirmation = false
                         for (call in completion.toolCalls) {
                             val isWebOp = call.name == "web_search" || call.name == "web_extract"
-                            if (isWebOp) {
-                                _uiState.value = _uiState.value.copy(
-                                    aura = AuraState(AuraPhase.SEARCHING, 0.2f, "Consultando fuentes web")
-                                )
-                            } else {
-                                _uiState.value = _uiState.value.copy(
-                                    aura = AuraState(AuraPhase.LOADING, 0.5f, "Ejecutando ${call.name}")
-                                )
-                            }
+                            _uiState.value = _uiState.value.copy(
+                                aura = if (isWebOp) AuraState(AuraPhase.SEARCHING, 0.2f, "Consultando fuentes web")
+                                else AuraState(AuraPhase.LOADING, 0.5f, "Ejecutando ${call.name}")
+                            )
                             val result = toolBus.execute(
                                 toolName = call.name,
                                 argsJson = call.argumentsJson,
@@ -425,9 +534,7 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
                                 modelUsed = activeModel,
                                 onProgress = { progress, label ->
                                     if (isWebOp) {
-                                        _uiState.value = _uiState.value.copy(
-                                            aura = AuraState(AuraPhase.LOADING, progress, label)
-                                        )
+                                        _uiState.value = _uiState.value.copy(aura = AuraState(AuraPhase.LOADING, progress, label))
                                     }
                                 },
                                 onOpenWindow = { target, title, kind, autoPlay ->
@@ -437,7 +544,7 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
                             val toolContent = when (result) {
                                 is ToolExecutionResult.Completed -> {
                                     if (call.name == "web_search") {
-                                        extractSourcesFromPayload(result.payloadJson).forEach { src ->
+                                        CapitainHelpers.extractSourcesFromPayload(result.payloadJson).forEach { src ->
                                             collectedSources.add(src.title to src.url)
                                             reportPanels.add(
                                                 ReportPanel(
@@ -455,10 +562,8 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
                                         val obj = runCatching { JSONObject(result.payloadJson) }.getOrNull()
                                         if (obj != null) {
                                             val url = obj.optString("url")
-                                            val title = obj.optString("title")
-                                            val img = obj.optString("image_url")
-                                            val content = obj.optString("content").take(600)
                                             if (url.startsWith("https://")) {
+                                                val title = obj.optString("title")
                                                 collectedSources.add(title to url)
                                                 reportPanels.add(
                                                     ReportPanel(
@@ -466,9 +571,9 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
                                                         kind = ReportPanelKind.SUMMARY,
                                                         eyebrow = obj.optString("engine", "extract"),
                                                         headline = title.ifBlank { url },
-                                                        body = content,
+                                                        body = obj.optString("content").take(600),
                                                         referenceUrl = url,
-                                                        imageUrl = img
+                                                        imageUrl = obj.optString("image_url")
                                                     )
                                                 )
                                             }
@@ -487,12 +592,7 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
                                     JSONObject().put("pending_confirmation", result.request.title).toString()
                                 }
                             }
-                            messages.put(
-                                JSONObject()
-                                    .put("role", "tool")
-                                    .put("tool_call_id", call.id)
-                                    .put("content", toolContent)
-                            )
+                            messages.put(JSONObject().put("role", "tool").put("tool_call_id", call.id).put("content", toolContent))
                         }
                         if (haltedForConfirmation) {
                             finishAura(AuraPhase.OFF, "")
@@ -504,37 +604,16 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
             }
 
             cancelProgressNarration()
-            if (finalText.isBlank()) {
-                finalText = "Listo, jefe."
-            }
-
-            repository.addEpisode(
-                userInput = input,
-                assistantOutput = finalText,
-                modelUsed = activeModel,
-                sources = collectedSources.distinctBy { it.second }.take(6)
-            )
+            if (finalText.isBlank()) finalText = "Listo, jefe."
+            repository.addEpisode(input, finalText, activeModel, collectedSources.distinctBy { it.second }.take(6))
 
             val openedReport = reportPanels.isNotEmpty() || input.contains("informe", ignoreCase = true) || input.contains("briefing", ignoreCase = true)
             if (openedReport) {
-                openGeneratedReport(
-                    title = input.take(46),
-                    subtitle = "Síntesis estructurada con fuentes en vivo",
-                    summary = finalText,
-                    modelUsed = activeModel,
-                    extraPanels = reportPanels,
-                    navigateToTheater = true
-                )
+                openGeneratedReport(input.take(46), "Síntesis estructurada con fuentes en vivo", finalText, activeModel, reportPanels)
             }
-
             finishAura(AuraPhase.DONE, "Completado")
-            _uiState.value = _uiState.value.copy(
-                streamingDraft = "",
-                presenceMode = PresenceMode.IDLE
-            )
-            if (!openedReport) {
-                speakReply(finalText)
-            }
+            _uiState.value = _uiState.value.copy(streamingDraft = "", presenceMode = PresenceMode.IDLE)
+            if (!openedReport) speakReply(finalText, actor)
         }
     }
 
@@ -545,61 +624,374 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
         )
         startProgressNarration()
         val res = scraper.search(query, maxResults = 6) { p, label ->
-            _uiState.value = _uiState.value.copy(
-                aura = AuraState(AuraPhase.LOADING, p, label)
-            )
+            _uiState.value = _uiState.value.copy(aura = AuraState(AuraPhase.LOADING, p, label))
         }
         if (res.results.isEmpty()) {
             cancelProgressNarration()
             finishAura(AuraPhase.ERROR, "Sin resultados")
-            _uiState.value = _uiState.value.copy(
-                presenceMode = PresenceMode.ERROR,
-                statusMessage = res.warning ?: "No se obtuvieron resultados web."
-            )
+            _uiState.value = _uiState.value.copy(presenceMode = PresenceMode.ERROR, statusMessage = res.warning ?: "No se obtuvieron resultados web.")
             return
         }
         val panels = res.results.mapIndexed { idx, item ->
-            ReportPanel(
-                id = "direct_$idx",
-                kind = ReportPanelKind.SOURCE,
-                eyebrow = item.engine,
-                headline = item.title,
-                body = item.snippet.ifBlank { "Enlace recuperado para lectura directa." },
-                referenceUrl = item.url,
-                imageUrl = item.imageUrl
-            )
+            ReportPanel("direct_$idx", ReportPanelKind.SOURCE, item.engine, item.title, item.snippet.ifBlank { "Enlace recuperado." }, referenceUrl = item.url, imageUrl = item.imageUrl)
         }
         val summary = "Recuperé ${res.results.size} fuentes reales mediante ${res.engineUsed}."
         repository.addEpisode(query, summary, res.engineUsed, res.results.map { it.title to it.url })
         cancelProgressNarration()
-        openGeneratedReport(
-            title = query.take(46),
-            subtitle = "Motor nativo: ${res.engineUsed}",
-            summary = summary,
-            modelUsed = res.engineUsed,
-            extraPanels = panels,
-            navigateToTheater = true
-        )
+        openGeneratedReport(query.take(46), "Motor nativo: ${res.engineUsed}", summary, res.engineUsed, panels)
         finishAura(AuraPhase.DONE, "Fuentes listas")
     }
 
-    private suspend fun handleStandaloneToolResult(input: String, result: ToolExecutionResult) {
+    private suspend fun handleStandaloneToolResult(input: String, result: ToolExecutionResult, actor: String = "UI") {
         when (result) {
             is ToolExecutionResult.Completed -> {
                 repository.addEpisode(input, result.summary, "local-rules")
                 _uiState.value = _uiState.value.copy(presenceMode = PresenceMode.IDLE, statusMessage = result.summary)
-                speakReply(result.summary)
+                speakReply(result.summary, actor)
             }
             is ToolExecutionResult.Denied -> {
                 repository.addEpisode(input, result.reason, "policy-guard")
                 _uiState.value = _uiState.value.copy(presenceMode = PresenceMode.ERROR, statusMessage = result.reason)
             }
             is ToolExecutionResult.NeedsConfirmation -> {
-                _uiState.value = _uiState.value.copy(
-                    pendingConfirmation = result.request,
-                    presenceMode = PresenceMode.ERROR
-                )
+                _uiState.value = _uiState.value.copy(pendingConfirmation = result.request, presenceMode = PresenceMode.ERROR)
             }
+        }
+    }
+
+    fun undoLastAction() {
+        val action = undoManager.pop() ?: run {
+            _uiState.value = _uiState.value.copy(statusMessage = "No hay acciones recientes para deshacer.")
+            return
+        }
+        viewModelScope.launch {
+            val res = toolBus.execute(action.revertTool, action.revertArgsJson, "UNDO", "local-rules", confirmed = true)
+            handleStandaloneToolResult("Deshacer: ${action.label}", res)
+        }
+    }
+
+    fun handleWindowCommand(action: String, targetHint: String = "") {
+        val list = _uiState.value.floatingWindows
+        if (list.isEmpty()) {
+            speakReply("No hay ventanas abiertas, jefe.")
+            return
+        }
+        when (action) {
+            "close_all" -> {
+                _uiState.value = _uiState.value.copy(floatingWindows = emptyList())
+                speakReply("Ventanas cerradas, jefe.")
+            }
+            "tile" -> {
+                val tiled = list.take(2).mapIndexed { idx, w ->
+                    w.copy(isMinimized = false, isMaximized = false, xDp = 12f, yDp = if (idx == 0) 64f else 330f, widthDp = 340f, heightDp = 250f)
+                }
+                _uiState.value = _uiState.value.copy(floatingWindows = tiled + list.drop(2))
+                speakReply("Ventanas organizadas en mosaico, jefe.")
+            }
+            else -> {
+                val target = if (targetHint.equals("youtube", true)) list.firstOrNull { it.kind == InAppWindowKind.YOUTUBE } else list.maxByOrNull { it.zIndex }
+                if (target == null) {
+                    speakReply("No encontré esa ventana, jefe.")
+                    return
+                }
+                when (action) {
+                    "close" -> closeWindow(target.id)
+                    "minimize" -> if (!target.isMinimized) toggleMinimizeWindow(target.id)
+                    "maximize" -> if (!target.isMaximized) toggleMaximizeWindow(target.id)
+                }
+            }
+        }
+    }
+
+    fun refreshWeather() {
+        viewModelScope.launch {
+            _uiState.value = _uiState.value.copy(weatherLoading = true)
+            weatherEngine.fetchWeather(_uiState.value.settings.defaultCity).fold(
+                onSuccess = { w -> _uiState.value = _uiState.value.copy(weather = w, weatherLoading = false) },
+                onFailure = { e -> _uiState.value = _uiState.value.copy(weatherLoading = false, statusMessage = e.message ?: "Error al leer clima.") }
+            )
+        }
+    }
+
+    fun toggleTorch() {
+        sensorsEngine.toggleTorch().fold(
+            onSuccess = { _uiState.value = _uiState.value.copy(statusMessage = it) },
+            onFailure = { _uiState.value = _uiState.value.copy(statusMessage = it.message ?: "Error con linterna.") }
+        )
+    }
+
+    fun mediaAction(action: String) {
+        val key = when (action) {
+            "next" -> KeyEvent.KEYCODE_MEDIA_NEXT
+            "previous" -> KeyEvent.KEYCODE_MEDIA_PREVIOUS
+            "stop" -> {
+                mediaEngine.stopLocalAudio()
+                KeyEvent.KEYCODE_MEDIA_STOP
+            }
+            else -> KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+        }
+        mediaEngine.sendMediaKey(key).onSuccess { _uiState.value = _uiState.value.copy(statusMessage = it) }
+    }
+
+    fun playLocalAudioUri(uri: Uri) {
+        mediaEngine.playAudioUri(uri).fold(
+            onSuccess = { _uiState.value = _uiState.value.copy(statusMessage = it) },
+            onFailure = { _uiState.value = _uiState.value.copy(statusMessage = it.message ?: "No se pudo reproducir.") }
+        )
+    }
+
+    fun analyzeVisionImageUri(uri: Uri) {
+        val token = tokenStore.getToken()
+        if (_uiState.value.settings.strictLocalOnly || token.isNullOrBlank()) {
+            _uiState.value = _uiState.value.copy(statusMessage = "Configura tu token de OpenRouter y desactiva el modo solo local para analizar fotos.")
+            return
+        }
+        viewModelScope.launch {
+            _uiState.value = _uiState.value.copy(presenceMode = PresenceMode.WORKING, aura = AuraState(AuraPhase.LOADING, 0.35f, "Analizando imagen..."))
+            val b64 = CapitainHelpers.encodeImageUriToBase64Jpeg(app, uri).getOrElse { err ->
+                finishAura(AuraPhase.ERROR, "Error imagen")
+                _uiState.value = _uiState.value.copy(presenceMode = PresenceMode.ERROR, statusMessage = err.message ?: "Imagen inválida.")
+                return@launch
+            }
+            when (val outcome = openRouter.analyzeImageWithVision(token, b64, "Describe con claridad qué ves en esta imagen, extrae texto visible si existe y resume lo importante.")) {
+                is OpenRouterOutcome.Success -> {
+                    val text = outcome.result.text.ifBlank { "No pude describir la imagen." }
+                    repository.addEpisode("Análisis de imagen", text, outcome.result.modelUsed)
+                    openGeneratedReport("Análisis visual", outcome.result.modelUsed, text, outcome.result.modelUsed, emptyList())
+                    finishAura(AuraPhase.DONE, "Imagen analizada")
+                }
+                is OpenRouterOutcome.Failure -> {
+                    finishAura(AuraPhase.ERROR, "Error visión")
+                    _uiState.value = _uiState.value.copy(presenceMode = PresenceMode.ERROR, statusMessage = outcome.message)
+                }
+            }
+        }
+    }
+
+    fun startUiSensors() = sensorsEngine.startUiSensors()
+    fun stopUiSensors() = sensorsEngine.stopUiSensors()
+
+    fun addTask(title: String, inMinutes: Int) {
+        viewModelScope.launch {
+            val due = if (inMinutes > 0) System.currentTimeMillis() + inMinutes * 60_000L else 0L
+            val code = if (due > 0L) (System.currentTimeMillis() % 1_000_000L).toInt() + 2000 else 0
+            repository.addTask(title, due, code)
+            if (due > 0L) ReminderScheduler.schedule(app, title, due, code)
+            _uiState.value = _uiState.value.copy(statusMessage = "Tarea guardada.")
+        }
+    }
+
+    fun toggleTaskDone(id: Long, done: Boolean) {
+        viewModelScope.launch { repository.setTaskDone(id, done) }
+    }
+
+    fun deleteTask(id: Long) {
+        viewModelScope.launch {
+            val t = tasks.value.firstOrNull { it.id == id }
+            if (t != null) ReminderScheduler.cancel(app, t.reminderCode)
+            repository.deleteTask(id)
+        }
+    }
+
+    fun runRoutine(routine: RoutineEntity) {
+        viewModelScope.launch {
+            val arr = runCatching { JSONArray(routine.commandsJson) }.getOrNull() ?: return@launch
+            for (i in 0 until arr.length()) {
+                val cmd = arr.optString(i)
+                if (cmd.isNotBlank()) {
+                    val m = DeterministicRouter.tryMatch(cmd)
+                    if (m is DeterministicMatch.ToolRequest) {
+                        toolBus.execute(m.name, m.argsJson, "ROUTINE", "local-rules", confirmed = true)
+                    } else if (m is DeterministicMatch.InAppWindowRequest) {
+                        openInAppWindow(m.urlOrQuery, m.title, m.kind, m.autoPlay)
+                    }
+                }
+            }
+            _uiState.value = _uiState.value.copy(statusMessage = "Rutina ejecutada: ${routine.name}")
+            speakReply("Rutina ${routine.name} completada, jefe.")
+        }
+    }
+
+    fun refreshCalendar() {
+        CalendarContactsEngine.getUpcomingEvents(app).fold(
+            onSuccess = { list -> _uiState.value = _uiState.value.copy(calendarEvents = list) },
+            onFailure = { err -> _uiState.value = _uiState.value.copy(statusMessage = err.message ?: "Error calendario.") }
+        )
+    }
+
+    fun searchContacts(query: String) {
+        CalendarContactsEngine.searchContacts(app, query).fold(
+            onSuccess = { list -> _uiState.value = _uiState.value.copy(contacts = list) },
+            onFailure = { err -> _uiState.value = _uiState.value.copy(statusMessage = err.message ?: "Error contactos.") }
+        )
+    }
+
+    fun dialContact(phone: String) {
+        CalendarContactsEngine.openDialer(app, phone).onFailure {
+            _uiState.value = _uiState.value.copy(statusMessage = it.message ?: "No se pudo abrir marcador.")
+        }
+    }
+
+    fun openNotificationSettings() = CapitainNotificationService.openNotificationAccessSettings(app)
+    fun isNotificationListenerEnabled(): Boolean = CapitainNotificationService.isListenerEnabled(app)
+
+    fun replyNotification(key: String, message: String) {
+        viewModelScope.launch {
+            val res = CapitainNotificationService.sendReply(app, key, message)
+            _uiState.value = _uiState.value.copy(statusMessage = res.getOrElse { it.message ?: "Error al responder." })
+        }
+    }
+
+    fun clearNotifications() {
+        viewModelScope.launch { repository.clearNotifications() }
+    }
+
+    fun loadPodcastFeed(feedUrl: String) {
+        viewModelScope.launch {
+            mediaEngine.fetchPodcastRss(feedUrl).fold(
+                onSuccess = { eps -> _uiState.value = _uiState.value.copy(podcasts = eps, statusMessage = "${eps.size} episodios cargados.") },
+                onFailure = { e -> _uiState.value = _uiState.value.copy(statusMessage = e.message ?: "Error al cargar RSS.") }
+            )
+        }
+    }
+
+    fun playPodcastEpisode(ep: PodcastEpisode) {
+        mediaEngine.playAudioUri(Uri.parse(ep.audioUrl)).fold(
+            onSuccess = { _uiState.value = _uiState.value.copy(statusMessage = "Reproduciendo: ${ep.title.take(36)}") },
+            onFailure = { _uiState.value = _uiState.value.copy(statusMessage = it.message ?: "Error al reproducir episodio.") }
+        )
+    }
+
+    fun addFact(key: String, value: String) {
+        viewModelScope.launch { repository.upsertFact(key, value) }
+    }
+
+    fun deleteFact(key: String) {
+        viewModelScope.launch { repository.forgetFact(key) }
+    }
+
+    fun addNote(title: String, content: String) {
+        viewModelScope.launch { repository.addNote(title, content) }
+    }
+
+    fun deleteNote(id: Long) {
+        viewModelScope.launch { repository.deleteNote(id) }
+    }
+
+    fun deleteEpisode(id: Long) {
+        viewModelScope.launch { repository.deleteEpisode(id) }
+    }
+
+    fun saveBookmark(title: String, url: String, kind: String) {
+        viewModelScope.launch {
+            repository.addBookmark(title, url, kind)
+            _uiState.value = _uiState.value.copy(statusMessage = "Marcador guardado.")
+        }
+    }
+
+    fun deleteBookmark(id: Long) {
+        viewModelScope.launch { repository.deleteBookmark(id) }
+    }
+
+    fun addToMediaQueue(title: String, url: String) {
+        viewModelScope.launch {
+            repository.addToMediaQueue(title, url)
+            _uiState.value = _uiState.value.copy(statusMessage = "Añadido a la cola multimedia.")
+        }
+    }
+
+    fun removeFromMediaQueue(id: Long) {
+        viewModelScope.launch { repository.removeFromMediaQueue(id) }
+    }
+
+    fun exportEncryptedBackup(passphrase: String) {
+        viewModelScope.launch {
+            val rawJson = repository.exportMemoryBundleJson()
+            val encrypted = tokenStore.encryptWithPassphrase(rawJson, passphrase)
+            _uiState.value = _uiState.value.copy(exportedBackupPayload = encrypted)
+        }
+    }
+
+    fun dismissBackupExport() {
+        _uiState.value = _uiState.value.copy(exportedBackupPayload = null)
+    }
+
+    fun importEncryptedBackup(payload: String, passphrase: String) {
+        viewModelScope.launch {
+            val decrypted = tokenStore.decryptWithPassphrase(payload, passphrase)
+            val json = decrypted.getOrElse {
+                _uiState.value = _uiState.value.copy(statusMessage = "No se pudo descifrar el respaldo.")
+                return@launch
+            }
+            val res = repository.importMemoryBundleJson(json)
+            _uiState.value = _uiState.value.copy(statusMessage = res.getOrElse { it.message ?: "Error al importar." })
+        }
+    }
+
+    fun probeModelLatency(model: String) {
+        val token = tokenStore.getToken() ?: run {
+            _uiState.value = _uiState.value.copy(modelLatencyText = "Sin token de OpenRouter.")
+            return
+        }
+        viewModelScope.launch {
+            _uiState.value = _uiState.value.copy(modelLatencyText = "Probando $model...")
+            openRouter.probeModelLatency(token, model).fold(
+                onSuccess = { ms -> _uiState.value = _uiState.value.copy(modelLatencyText = "$model respondió en $ms ms") },
+                onFailure = { e -> _uiState.value = _uiState.value.copy(modelLatencyText = "Fallo: ${e.message}") }
+            )
+        }
+    }
+
+    fun fetchKeyUsage() {
+        val token = tokenStore.getToken() ?: run {
+            _uiState.value = _uiState.value.copy(statusMessage = "Sin token de OpenRouter.")
+            return
+        }
+        viewModelScope.launch {
+            openRouter.fetchKeyUsage(token).fold(
+                onSuccess = { info -> _uiState.value = _uiState.value.copy(keyUsage = info) },
+                onFailure = { e -> _uiState.value = _uiState.value.copy(statusMessage = e.message ?: "Error al consultar cuota.") }
+            )
+        }
+    }
+
+    fun refreshDiagnostics() {
+        _uiState.value = _uiState.value.copy(
+            diagnostics = DiagnosticsEngine.runChecks(app, shizuku.snapshot.value)
+        )
+    }
+
+    fun openBatterySettings() = DiagnosticsEngine.openBatteryOptimizationSettings(app)
+
+    fun selfWhitelistBattery() {
+        viewModelScope.launch {
+            val args = JSONObject().put("package", app.packageName).toString()
+            val res = toolBus.execute("battery_whitelist", args, "UI", "local-rules", confirmed = true)
+            handleStandaloneToolResult("Excluir batería de C.A.P.I.T.A.I.N.", res)
+            refreshDiagnostics()
+        }
+    }
+
+    fun exportDiagnosticBundle() {
+        viewModelScope.launch {
+            val ids = repository.getAcceptedConsentIds()
+            val json = DiagnosticsEngine.exportDiagnosticBundleJson(
+                context = app,
+                shizukuSnapshot = shizuku.snapshot.value,
+                consentedIds = ids,
+                activeModel = _uiState.value.activeModel,
+                callCount = _uiState.value.callCount
+            )
+            _uiState.value = _uiState.value.copy(diagnosticJson = json, statusMessage = "Diagnóstico generado.")
+        }
+    }
+
+    fun checkGitHubUpdate(repoSlug: String) {
+        viewModelScope.launch {
+            DiagnosticsEngine.checkGitHubRelease(repoSlug).fold(
+                onSuccess = { res -> _uiState.value = _uiState.value.copy(updateResult = res) },
+                onFailure = { e -> _uiState.value = _uiState.value.copy(statusMessage = e.message ?: "Error al consultar GitHub.") }
+            )
         }
     }
 
@@ -607,13 +999,7 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
         val pending = _uiState.value.pendingConfirmation ?: return
         _uiState.value = _uiState.value.copy(pendingConfirmation = null)
         viewModelScope.launch {
-            val res = toolBus.execute(
-                toolName = pending.toolName,
-                argsJson = pending.argsJson,
-                actor = "UI_CONFIRMED",
-                modelUsed = _uiState.value.activeModel,
-                confirmed = true
-            )
+            val res = toolBus.execute(pending.toolName, pending.argsJson, "UI_CONFIRMED", _uiState.value.activeModel, confirmed = true)
             handleStandaloneToolResult(pending.title, res)
         }
     }
@@ -630,27 +1016,20 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             repository.recordConsent(category.id, ConsentCategory.DISCLOSURE_VERSION, accepted)
             _uiState.value = _uiState.value.copy(
-                statusMessage = if (accepted) {
-                    "Consentimiento otorgado: ${category.title}"
-                } else {
-                    "Consentimiento revocado: ${category.title}"
-                }
+                statusMessage = if (accepted) "Consentimiento otorgado: ${category.title}" else "Consentimiento revocado: ${category.title}"
             )
         }
     }
 
     fun refreshShizuku() {
         val snap = shizuku.refreshState()
+        refreshDiagnostics()
         _uiState.value = _uiState.value.copy(statusMessage = snap.detail)
     }
 
     fun requestShizukuPermission() {
         val launched = shizuku.requestPermission()
-        if (!launched) {
-            _uiState.value = _uiState.value.copy(
-                statusMessage = shizuku.snapshot.value.detail
-            )
-        }
+        if (!launched) _uiState.value = _uiState.value.copy(statusMessage = shizuku.snapshot.value.detail)
     }
 
     fun killSwitchAll() {
@@ -658,11 +1037,11 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
         cancelProgressNarration()
         voice.stopListening()
         voice.stopSpeaking()
+        mediaEngine.stopLocalAudio()
         stopVoiceService()
         shizuku.killAndUnbind()
-        viewModelScope.launch {
-            repository.revokeAllConsents()
-        }
+        undoManager.clear()
+        viewModelScope.launch { repository.revokeAllConsents() }
         _uiState.value = _uiState.value.copy(
             presenceMode = PresenceMode.IDLE,
             aura = AuraState(),
@@ -675,71 +1054,21 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
     fun openSystemBriefingReport() {
         val snap = shizuku.refreshState()
         val consentedIds = consents.value.values.filter { it.accepted }.map { it.category }.toSet()
-        val consentCount = consentedIds.size
         val activeToolsCount = toolBus.getActiveToolNames(consentedIds, snap.isConnected).size
         val panels = listOf(
-            ReportPanel(
-                id = "sys_model",
-                kind = ReportPanelKind.METRIC,
-                eyebrow = "Cerebro cloud",
-                headline = "Enrutamiento OpenRouter",
-                body = if (tokenStore.hasToken()) "Credencial cifrada activa en Android Keystore." else "Sin token configurado; operando en modo local.",
-                metricValue = if (tokenStore.hasToken()) "${tokenStore.getLastLatencyMs()} ms" else "LOCAL"
-            ),
-            ReportPanel(
-                id = "sys_shizuku",
-                kind = ReportPanelKind.METRIC,
-                eyebrow = "Privilegios UID 2000",
-                headline = "Estado del puente Shizuku",
-                body = snap.detail,
-                metricValue = snap.transportLabel
-            ),
-            ReportPanel(
-                id = "sys_consent",
-                kind = ReportPanelKind.METRIC,
-                eyebrow = "Consentimiento granular",
-                headline = "Categorías y herramientas activas",
-                body = "$activeToolsCount herramientas listas para ejecución directa por voz o texto.",
-                metricValue = "$consentCount / ${ConsentCategory.entries.size}"
-            ),
-            ReportPanel(
-                id = "sys_scraper",
-                kind = ReportPanelKind.SUMMARY,
-                eyebrow = "Extracción web",
-                headline = "Motor sin API keys",
-                body = "Fallback automático entre DuckDuckGo HTML, feeds RSS, Wikipedia REST, Readability4J y WebView headless bajo demanda."
-            )
+            ReportPanel("sys_model", ReportPanelKind.METRIC, "Cerebro cloud", "Enrutamiento OpenRouter", if (tokenStore.hasToken()) "Credencial cifrada activa en Android Keystore." else "Sin token configurado; operando en modo local.", metricValue = if (tokenStore.hasToken()) "${tokenStore.getLastLatencyMs()} ms" else "LOCAL"),
+            ReportPanel("sys_shizuku", ReportPanelKind.METRIC, "Privilegios UID 2000", "Estado del puente Shizuku", snap.detail, metricValue = snap.transportLabel),
+            ReportPanel("sys_consent", ReportPanelKind.METRIC, "Consentimiento granular", "Categorías y herramientas activas", "$activeToolsCount herramientas listas para ejecución directa por voz o texto.", metricValue = "${consentedIds.size} / ${ConsentCategory.entries.size}"),
+            ReportPanel("sys_scraper", ReportPanelKind.SUMMARY, "Extracción web", "Motor sin API keys", "Fallback automático entre DuckDuckGo HTML, feeds RSS, Wikipedia REST, Readability4J y WebView headless bajo demanda.")
         )
-        openGeneratedReport(
-            title = "Estado operativo",
-            subtitle = "${Build.MANUFACTURER} ${Build.MODEL} · SDK ${Build.VERSION.SDK_INT}",
-            summary = "Resumen de conectividad, privilegios Shizuku y motor web local.",
-            modelUsed = _uiState.value.activeModel,
-            extraPanels = panels,
-            navigateToTheater = true
-        )
+        openGeneratedReport("Estado operativo", "${Build.MANUFACTURER} ${Build.MODEL} · SDK ${Build.VERSION.SDK_INT}", "Resumen de conectividad, privilegios Shizuku y motor web local.", _uiState.value.activeModel, panels)
     }
 
     fun selectReportPanel(index: Int) {
         val report = _uiState.value.activeReport ?: return
-        val safeIdx = index.coerceIn(0, report.panels.lastIndex)
-        val updated = report.copy(activeIndex = safeIdx)
+        val updated = report.copy(activeIndex = index.coerceIn(0, report.panels.lastIndex))
         _uiState.value = _uiState.value.copy(activeReport = updated)
-        if (updated.isPlaying) {
-            speakActivePanel(updated)
-        }
-    }
-
-    fun toggleReportPlayback() {
-        val report = _uiState.value.activeReport ?: return
-        if (report.isPlaying) {
-            voice.stopSpeaking()
-            _uiState.value = _uiState.value.copy(activeReport = report.copy(isPlaying = false))
-        } else {
-            val playing = report.copy(isPlaying = true)
-            _uiState.value = _uiState.value.copy(activeReport = playing)
-            speakActivePanel(playing)
-        }
+        if (updated.isPlaying) speakActivePanel(updated)
     }
 
     fun repeatReportPanel() {
@@ -749,9 +1078,7 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
 
     fun toggleReportPlainText() {
         val report = _uiState.value.activeReport ?: return
-        _uiState.value = _uiState.value.copy(
-            activeReport = report.copy(plainTextMode = !report.plainTextMode)
-        )
+        _uiState.value = _uiState.value.copy(activeReport = report.copy(plainTextMode = !report.plainTextMode))
     }
 
     fun changeReportMode(mode: ReportDisplayMode) {
@@ -771,10 +1098,7 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
 
     fun closeReport() {
         voice.stopSpeaking()
-        _uiState.value = _uiState.value.copy(
-            activeReport = null,
-            destination = AppDestination.COMMAND
-        )
+        _uiState.value = _uiState.value.copy(activeReport = null, destination = AppDestination.COMMAND)
     }
 
     fun clearScraperCache() {
@@ -793,8 +1117,7 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
 
     fun exportAudit() {
         viewModelScope.launch {
-            val json = repository.exportAuditJson()
-            _uiState.value = _uiState.value.copy(exportedAuditJson = json)
+            _uiState.value = _uiState.value.copy(exportedAuditJson = repository.exportAuditJson())
         }
     }
 
@@ -811,29 +1134,19 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
         subtitle: String,
         summary: String,
         modelUsed: String,
-        extraPanels: List<ReportPanel>,
-        navigateToTheater: Boolean
+        extraPanels: List<ReportPanel>
     ) {
         val leadImage = extraPanels.firstOrNull { it.imageUrl.startsWith("https://") }?.imageUrl.orEmpty()
-        val cover = ReportPanel(
-            id = "cover_${System.currentTimeMillis()}",
-            kind = ReportPanelKind.COVER,
-            eyebrow = "Informe Cine",
-            headline = title,
-            body = summary,
-            imageUrl = leadImage
-        )
+        val cover = ReportPanel("cover_${System.currentTimeMillis()}", ReportPanelKind.COVER, "Informe Cine", title, summary, imageUrl = leadImage)
         val panels = listOf(cover) + extraPanels
-        val autoMode = ReportModeSelector.selectMode(panels)
-        val sensitiveHint = listOf("banco", "cuenta", "saldo", "tarjeta", "contraseña")
-            .any { title.lowercase().contains(it) || summary.lowercase().contains(it) }
+        val sensitiveHint = listOf("banco", "cuenta", "saldo", "tarjeta", "contraseña").any { title.lowercase().contains(it) || summary.lowercase().contains(it) }
         val session = ReportSession(
             id = "rep_${System.currentTimeMillis()}",
             title = title,
             subtitle = subtitle,
             generatedAt = System.currentTimeMillis(),
             modelUsed = modelUsed,
-            mode = autoMode,
+            mode = ReportModeSelector.selectMode(panels),
             panels = panels,
             isSensitive = sensitiveHint,
             isPlaying = true
@@ -849,8 +1162,7 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
 
     private fun speakActivePanel(report: ReportSession) {
         val panel = report.activePanel ?: return
-        val spoken = "${panel.headline}. ${panel.body}"
-        voice.speak(spoken) {
+        voice.speak("${panel.headline}. ${panel.body}") {
             val latest = _uiState.value.activeReport ?: return@speak
             if (!latest.isPlaying) return@speak
             if (latest.activeIndex < latest.panels.lastIndex) {
@@ -863,8 +1175,13 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    private fun speakReply(text: String) {
-        voice.speak(text.take(900))
+    private fun speakReply(text: String, actor: String = "UI") {
+        val continuous = actor == "VOICE" && _uiState.value.settings.continuousLoop
+        voice.speak(text.take(900)) {
+            if (continuous && _uiState.value.activeReport == null && _uiState.value.pendingConfirmation == null) {
+                onExternalVoiceTrigger?.invoke()
+            }
+        }
     }
 
     private fun startProgressNarration() {
@@ -887,17 +1204,8 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
         progressSpeechJob = null
     }
 
-    fun openInAppWindow(
-        urlOrQuery: String,
-        title: String,
-        kindHint: String = "web",
-        autoPlay: Boolean = false
-    ) {
-        val preferred = if (kindHint.equals("youtube", ignoreCase = true)) {
-            InAppWindowKind.YOUTUBE
-        } else {
-            InAppWindowKind.WEB
-        }
+    fun openInAppWindow(urlOrQuery: String, title: String, kindHint: String = "web", autoPlay: Boolean = false) {
+        val preferred = if (kindHint.equals("youtube", ignoreCase = true)) InAppWindowKind.YOUTUBE else InAppWindowKind.WEB
         val cleanQuery = urlOrQuery.trim()
         val needsYouTubeLookup = preferred == InAppWindowKind.YOUTUBE &&
             autoPlay &&
@@ -906,73 +1214,37 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
 
         if (needsYouTubeLookup) {
             voice.speakQuickStatus("Enseguida, jefe. Buscando $cleanQuery en YouTube.")
-            _uiState.value = _uiState.value.copy(
-                aura = AuraState(AuraPhase.SEARCHING, 0.35f, "Buscando $cleanQuery en YouTube")
-            )
+            _uiState.value = _uiState.value.copy(aura = AuraState(AuraPhase.SEARCHING, 0.35f, "Buscando $cleanQuery en YouTube"))
             viewModelScope.launch {
                 val match = YouTubeResolver.resolveTopVideo(cleanQuery)
                 if (match != null) {
-                    showOrReuseFloatingWindow(
-                        resolvedUrl = match.watchUrl,
-                        resolvedTitle = match.title,
-                        resolvedKind = InAppWindowKind.YOUTUBE,
-                        autoPlay = true
-                    )
+                    showOrReuseFloatingWindow(match.watchUrl, match.title, InAppWindowKind.YOUTUBE, true)
                     finishAura(AuraPhase.DONE, "Reproduciendo")
                     voice.speakQuickStatus("Reproduciendo ${match.title.take(42)}, jefe.")
                 } else {
                     val (fallbackUrl, fallbackKind) = InAppUrlResolver.resolve(cleanQuery, InAppWindowKind.YOUTUBE)
-                    showOrReuseFloatingWindow(
-                        resolvedUrl = fallbackUrl,
-                        resolvedTitle = title.ifBlank { "YouTube · ${cleanQuery.take(22)}" },
-                        resolvedKind = fallbackKind,
-                        autoPlay = true
-                    )
+                    showOrReuseFloatingWindow(fallbackUrl, title.ifBlank { "YouTube · ${cleanQuery.take(22)}" }, fallbackKind, true)
                     finishAura(AuraPhase.DONE, "YouTube listo")
                     voice.speakQuickStatus("Abriendo resultados de $cleanQuery en YouTube, jefe.")
                 }
             }
             return
         }
-
         val (resolvedUrl, resolvedKind) = InAppUrlResolver.resolve(cleanQuery, preferred)
-        showOrReuseFloatingWindow(
-            resolvedUrl = resolvedUrl,
-            resolvedTitle = title.ifBlank { if (resolvedKind == InAppWindowKind.YOUTUBE) "YouTube" else "Web" },
-            resolvedKind = resolvedKind,
-            autoPlay = autoPlay
-        )
+        showOrReuseFloatingWindow(resolvedUrl, title.ifBlank { if (resolvedKind == InAppWindowKind.YOUTUBE) "YouTube" else "Web" }, resolvedKind, autoPlay)
     }
 
-    private fun showOrReuseFloatingWindow(
-        resolvedUrl: String,
-        resolvedTitle: String,
-        resolvedKind: InAppWindowKind,
-        autoPlay: Boolean
-    ) {
+    private fun showOrReuseFloatingWindow(resolvedUrl: String, resolvedTitle: String, resolvedKind: InAppWindowKind, autoPlay: Boolean) {
         val current = _uiState.value.floatingWindows
-        val existing = if (resolvedKind == InAppWindowKind.YOUTUBE) {
-            current.firstOrNull { it.kind == InAppWindowKind.YOUTUBE }
-        } else {
-            current.firstOrNull { it.url == resolvedUrl }
-        }
+        val existing = if (resolvedKind == InAppWindowKind.YOUTUBE) current.firstOrNull { it.kind == InAppWindowKind.YOUTUBE } else current.firstOrNull { it.url == resolvedUrl }
         if (existing != null) {
             windowZCounter += 1
             val urlChanged = existing.url != resolvedUrl
             _uiState.value = _uiState.value.copy(
                 floatingWindows = current.map {
                     if (it.id == existing.id) {
-                        it.copy(
-                            title = resolvedTitle,
-                            url = resolvedUrl,
-                            isMinimized = false,
-                            autoPlay = autoPlay,
-                            zIndex = windowZCounter,
-                            loadSeq = if (urlChanged) it.loadSeq + 1 else it.loadSeq
-                        )
-                    } else {
-                        it
-                    }
+                        it.copy(title = resolvedTitle, url = resolvedUrl, isMinimized = false, autoPlay = autoPlay, zIndex = windowZCounter, loadSeq = if (urlChanged) it.loadSeq + 1 else it.loadSeq)
+                    } else it
                 }
             )
             return
@@ -997,51 +1269,29 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
 
     fun bringWindowToFront(id: String) {
         windowZCounter += 1
-        _uiState.value = _uiState.value.copy(
-            floatingWindows = _uiState.value.floatingWindows.map {
-                if (it.id == id) it.copy(zIndex = windowZCounter) else it
-            }
-        )
+        _uiState.value = _uiState.value.copy(floatingWindows = _uiState.value.floatingWindows.map { if (it.id == id) it.copy(zIndex = windowZCounter) else it })
     }
 
     fun moveWindow(id: String, xDp: Float, yDp: Float) {
-        _uiState.value = _uiState.value.copy(
-            floatingWindows = _uiState.value.floatingWindows.map {
-                if (it.id == id) it.copy(xDp = xDp, yDp = yDp) else it
-            }
-        )
+        _uiState.value = _uiState.value.copy(floatingWindows = _uiState.value.floatingWindows.map { if (it.id == id) it.copy(xDp = xDp, yDp = yDp) else it })
     }
 
     fun resizeWindow(id: String, widthDp: Float, heightDp: Float) {
-        _uiState.value = _uiState.value.copy(
-            floatingWindows = _uiState.value.floatingWindows.map {
-                if (it.id == id) it.copy(widthDp = widthDp, heightDp = heightDp) else it
-            }
-        )
+        _uiState.value = _uiState.value.copy(floatingWindows = _uiState.value.floatingWindows.map { if (it.id == id) it.copy(widthDp = widthDp, heightDp = heightDp) else it })
     }
 
     fun toggleMinimizeWindow(id: String) {
         windowZCounter += 1
-        _uiState.value = _uiState.value.copy(
-            floatingWindows = _uiState.value.floatingWindows.map {
-                if (it.id == id) it.copy(isMinimized = !it.isMinimized, zIndex = windowZCounter) else it
-            }
-        )
+        _uiState.value = _uiState.value.copy(floatingWindows = _uiState.value.floatingWindows.map { if (it.id == id) it.copy(isMinimized = !it.isMinimized, zIndex = windowZCounter) else it })
     }
 
     fun toggleMaximizeWindow(id: String) {
         windowZCounter += 1
-        _uiState.value = _uiState.value.copy(
-            floatingWindows = _uiState.value.floatingWindows.map {
-                if (it.id == id) it.copy(isMaximized = !it.isMaximized, isMinimized = false, zIndex = windowZCounter) else it
-            }
-        )
+        _uiState.value = _uiState.value.copy(floatingWindows = _uiState.value.floatingWindows.map { if (it.id == id) it.copy(isMaximized = !it.isMaximized, isMinimized = false, zIndex = windowZCounter) else it })
     }
 
     fun closeWindow(id: String) {
-        _uiState.value = _uiState.value.copy(
-            floatingWindows = _uiState.value.floatingWindows.filterNot { it.id == id }
-        )
+        _uiState.value = _uiState.value.copy(floatingWindows = _uiState.value.floatingWindows.filterNot { it.id == id })
     }
 
     private fun finishAura(phase: AuraPhase, label: String) {
@@ -1050,9 +1300,7 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
             _uiState.value = _uiState.value.copy(aura = AuraState())
             return
         }
-        _uiState.value = _uiState.value.copy(
-            aura = AuraState(phase = phase, progress = 1f, statusText = label, dimmed = _uiState.value.activeReport != null)
-        )
+        _uiState.value = _uiState.value.copy(aura = AuraState(phase, 1f, label, _uiState.value.activeReport != null))
         auraFadeJob = viewModelScope.launch {
             delay(480L)
             _uiState.value = _uiState.value.copy(aura = AuraState())
@@ -1066,78 +1314,23 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
     }
 
     private fun stopVoiceService() {
-        val intent = Intent(app, CapitainVoiceService::class.java).apply {
-            action = CapitainVoiceService.ACTION_STOP
-        }
+        val intent = Intent(app, CapitainVoiceService::class.java).apply { action = CapitainVoiceService.ACTION_STOP }
         runCatching { app.startService(intent) }
         _uiState.value = _uiState.value.copy(voiceServiceRunning = false)
     }
 
-    private suspend fun buildConversationMessages(
-        newInput: String,
-        snap: ShizukuSnapshot,
-        consentedIds: Set<String>
-    ): JSONArray {
+    private suspend fun buildConversationMessages(newInput: String, snap: ShizukuSnapshot, consentedIds: Set<String>): JSONArray {
         val messages = JSONArray()
         val facts = repository.getAllFacts()
         val activeToolNames = toolBus.getActiveToolNames(consentedIds, snap.isConnected)
-        val systemPrompt = PersonaContract.buildSystemPrompt(
-            shizukuSnapshot = snap,
-            consentedCategoryIds = consentedIds,
-            activeToolNames = activeToolNames,
-            facts = facts,
-            deviceModel = "${Build.MANUFACTURER} ${Build.MODEL}",
-            androidSdk = Build.VERSION.SDK_INT
-        )
+        val systemPrompt = PersonaContract.buildSystemPrompt(snap, consentedIds, activeToolNames, facts, "${Build.MANUFACTURER} ${Build.MODEL}", Build.VERSION.SDK_INT)
         messages.put(JSONObject().put("role", "system").put("content", systemPrompt))
-        val history = repository.getRecentEpisodes(6)
-        history.forEach { ep ->
+        repository.getRecentEpisodes(6).forEach { ep ->
             messages.put(JSONObject().put("role", "user").put("content", ep.userInput))
             messages.put(JSONObject().put("role", "assistant").put("content", ep.assistantOutput))
         }
         messages.put(JSONObject().put("role", "user").put("content", newInput))
         return messages
-    }
-
-    private fun looksLikeWebSearch(text: String): Boolean {
-        val lower = text.lowercase()
-        return listOf("busca", "buscar", "investiga", "noticias", "clima", "resumen", "wikipedia", "qué pasó", "que paso", "últimas", "ultimas", "precio")
-            .any { lower.contains(it) }
-    }
-
-    private fun extractSourcesFromPayload(json: String): List<WebResult> {
-        return runCatching {
-            val arr = JSONObject(json).optJSONArray("results") ?: return emptyList()
-            val out = mutableListOf<WebResult>()
-            for (i in 0 until arr.length()) {
-                val obj = arr.optJSONObject(i) ?: continue
-                val url = obj.optString("url")
-                if (url.startsWith("https://")) {
-                    out.add(
-                        WebResult(
-                            title = obj.optString("title"),
-                            url = url,
-                            snippet = obj.optString("snippet"),
-                            engine = obj.optString("engine"),
-                            imageUrl = obj.optString("image_url")
-                        )
-                    )
-                }
-            }
-            out
-        }.getOrDefault(emptyList())
-    }
-
-    private fun parseSourcesJson(raw: String): List<Pair<String, String>> {
-        return runCatching {
-            val arr = JSONArray(raw)
-            val list = mutableListOf<Pair<String, String>>()
-            for (i in 0 until arr.length()) {
-                val obj = arr.optJSONObject(i) ?: continue
-                list.add(obj.optString("title") to obj.optString("url"))
-            }
-            list
-        }.getOrDefault(emptyList())
     }
 
     private fun isBatteryConstrained(): Boolean {
@@ -1146,12 +1339,15 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
         val status = app.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         val level = status?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
         val scale = status?.getIntExtra(BatteryManager.EXTRA_SCALE, -1) ?: -1
-        if (level < 0 || scale <= 0) return false
-        return (level * 100 / scale) < 15
+        return level >= 0 && scale > 0 && (level * 100 / scale) < 15
     }
 
     override fun onCleared() {
         super.onCleared()
+        CapitainNotificationService.onLiveNotificationSpeak = null
+        sensorsEngine.disableShakeDetection()
+        sensorsEngine.stopUiSensors()
+        mediaEngine.stopLocalAudio()
         voice.release()
         shizuku.release()
     }

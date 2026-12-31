@@ -7,9 +7,11 @@ import android.view.View
 import android.view.ViewGroup
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -37,14 +39,21 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.outlined.BookmarkAdd
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CloseFullscreen
+import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.OpenInFull
 import androidx.compose.material.icons.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.PlayCircle
 import androidx.compose.material.icons.outlined.Public
+import androidx.compose.material.icons.outlined.QueueMusic
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Remove
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -58,7 +67,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -68,10 +76,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -83,17 +93,34 @@ import com.example.ui.theme.ObsidianOutline
 import com.example.ui.theme.ObsidianSurface
 import com.example.ui.theme.TitaniumPrimary
 import com.example.ui.theme.TitaniumSecondary
+import java.io.ByteArrayInputStream
 import kotlin.math.roundToInt
+
+private val blockedAdHosts = setOf(
+    "doubleclick.net",
+    "googlesyndication.com",
+    "googleadservices.com",
+    "adservice.google.com",
+    "pagead2.googlesyndication.com",
+    "adnxs.com",
+    "taboola.com",
+    "outbrain.com",
+    "scorecardresearch.com",
+    "moatads.com"
+)
 
 @Composable
 fun InAppWindowOverlay(
     windows: List<FloatingWindowState>,
+    adBlockEnabled: Boolean = true,
     onBringToFront: (String) -> Unit,
     onMoveWindow: (String, Float, Float) -> Unit,
     onResizeWindow: (String, Float, Float) -> Unit,
     onToggleMinimize: (String) -> Unit,
     onToggleMaximize: (String) -> Unit,
     onCloseWindow: (String) -> Unit,
+    onSaveBookmark: (title: String, url: String, kind: String) -> Unit = { _, _, _ -> },
+    onAddToQueue: (title: String, url: String) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     if (windows.isEmpty()) return
@@ -104,6 +131,8 @@ fun InAppWindowOverlay(
     val autoPlayFlags = remember { mutableStateMapOf<String, Boolean>() }
     val pageProgress = remember { mutableStateMapOf<String, Int>() }
     val pageTitles = remember { mutableStateMapOf<String, String>() }
+    var customFullscreenView by remember { mutableStateOf<View?>(null) }
+    var customFullscreenCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
     val activeIds = windows.map { it.id }.toSet()
 
     DisposableEffect(activeIds) {
@@ -124,6 +153,7 @@ fun InAppWindowOverlay(
 
     DisposableEffect(Unit) {
         onDispose {
+            customFullscreenCallback?.onCustomViewHidden()
             webViews.values.forEach { wv ->
                 wv.stopLoading()
                 (wv.parent as? ViewGroup)?.removeView(wv)
@@ -147,9 +177,19 @@ fun InAppWindowOverlay(
                     createConfiguredWebView(
                         context = context,
                         initialUrl = win.url,
+                        adBlockEnabled = { adBlockEnabled },
                         shouldAutoPlay = { autoPlayFlags[win.id] == true },
                         onProgress = { progress -> pageProgress[win.id] = progress },
-                        onTitle = { title -> if (title.isNotBlank()) pageTitles[win.id] = title }
+                        onTitle = { title -> if (title.isNotBlank()) pageTitles[win.id] = title },
+                        onShowCustomView = { view, cb ->
+                            customFullscreenView = view
+                            customFullscreenCallback = cb
+                        },
+                        onHideCustomView = {
+                            customFullscreenView = null
+                            customFullscreenCallback?.onCustomViewHidden()
+                            customFullscreenCallback = null
+                        }
                     )
                 }
                 if (loadedSeq[win.id] != win.loadSeq) {
@@ -175,11 +215,17 @@ fun InAppWindowOverlay(
                     onMinimize = { onToggleMinimize(win.id) },
                     onMaximize = { onToggleMaximize(win.id) },
                     onClose = { onCloseWindow(win.id) },
+                    onBookmark = {
+                        val currentUrl = webView.url ?: win.url
+                        onSaveBookmark(displayTitle, currentUrl, if (win.kind == InAppWindowKind.YOUTUBE) "youtube" else "web")
+                    },
+                    onAddQueue = {
+                        val currentUrl = webView.url ?: win.url
+                        onAddToQueue(displayTitle, currentUrl)
+                    },
                     onOpenExternal = {
                         val currentUrl = webView.url ?: win.url
-                        runCatching {
-                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(currentUrl)))
-                        }
+                        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(currentUrl))) }
                     }
                 )
             }
@@ -210,11 +256,7 @@ fun InAppWindowOverlay(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Icon(
-                                imageVector = if (win.kind == InAppWindowKind.YOUTUBE) {
-                                    Icons.Outlined.PlayCircle
-                                } else {
-                                    Icons.Outlined.Public
-                                },
+                                imageVector = if (win.kind == InAppWindowKind.YOUTUBE) Icons.Outlined.PlayCircle else Icons.Outlined.Public,
                                 contentDescription = null,
                                 tint = CyanPresence,
                                 modifier = Modifier.size(18.dp)
@@ -228,6 +270,43 @@ fun InAppWindowOverlay(
                             )
                         }
                     }
+                }
+            }
+        }
+
+        customFullscreenView?.let { fsView ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black)
+            ) {
+                AndroidView(
+                    factory = { ctx ->
+                        FrameLayout(ctx).apply {
+                            (fsView.parent as? ViewGroup)?.removeView(fsView)
+                            addView(
+                                fsView,
+                                FrameLayout.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.MATCH_PARENT
+                                )
+                            )
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+                IconButton(
+                    onClick = {
+                        customFullscreenView = null
+                        customFullscreenCallback?.onCustomViewHidden()
+                        customFullscreenCallback = null
+                    },
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(16.dp)
+                        .background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(50))
+                ) {
+                    Icon(Icons.Outlined.Close, contentDescription = "Salir pantalla completa", tint = Color.White)
                 }
             }
         }
@@ -249,6 +328,8 @@ private fun FloatingDesktopWindow(
     onMinimize: () -> Unit,
     onMaximize: () -> Unit,
     onClose: () -> Unit,
+    onBookmark: () -> Unit,
+    onAddQueue: () -> Unit,
     onOpenExternal: () -> Unit
 ) {
     val density = LocalDensity.current
@@ -256,6 +337,8 @@ private fun FloatingDesktopWindow(
     var liveY by remember(window.id, window.yDp) { mutableFloatStateOf(window.yDp) }
     var liveW by remember(window.id, window.widthDp) { mutableFloatStateOf(window.widthDp) }
     var liveH by remember(window.id, window.heightDp) { mutableFloatStateOf(window.heightDp) }
+    var showAddressBar by remember(window.id) { mutableStateOf(false) }
+    var addressDraft by remember(window.id, window.url) { mutableStateOf(window.url) }
 
     val minW = 240f
     val minH = 190f
@@ -314,11 +397,7 @@ private fun FloatingDesktopWindow(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
-                        imageVector = if (window.kind == InAppWindowKind.YOUTUBE) {
-                            Icons.Outlined.PlayCircle
-                        } else {
-                            Icons.Outlined.Public
-                        },
+                        imageVector = if (window.kind == InAppWindowKind.YOUTUBE) Icons.Outlined.PlayCircle else Icons.Outlined.Public,
                         contentDescription = null,
                         tint = CyanPresence,
                         modifier = Modifier.size(18.dp)
@@ -330,69 +409,70 @@ private fun FloatingDesktopWindow(
                         color = TitaniumPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable {
+                                addressDraft = webView.url ?: window.url
+                                showAddressBar = !showAddressBar
+                            }
                     )
-                    IconButton(
-                        onClick = {
-                            onFocus()
-                            if (webView.canGoBack()) webView.goBack()
-                        },
-                        modifier = Modifier.testTag("window_back_${window.id}")
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Atrás",
-                            tint = TitaniumSecondary,
-                            modifier = Modifier.size(18.dp)
-                        )
+                    IconButton(onClick = { onFocus(); if (webView.canGoBack()) webView.goBack() }) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Atrás", tint = TitaniumSecondary, modifier = Modifier.size(18.dp))
                     }
-                    IconButton(
-                        onClick = onMinimize,
-                        modifier = Modifier.testTag("window_minimize_${window.id}")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Remove,
-                            contentDescription = "Minimizar",
-                            tint = TitaniumSecondary,
-                            modifier = Modifier.size(18.dp)
-                        )
+                    IconButton(onClick = onMinimize) {
+                        Icon(Icons.Outlined.Remove, contentDescription = "Minimizar", tint = TitaniumSecondary, modifier = Modifier.size(18.dp))
                     }
-                    IconButton(
-                        onClick = onMaximize,
-                        modifier = Modifier.testTag("window_maximize_${window.id}")
-                    ) {
+                    IconButton(onClick = onMaximize) {
                         Icon(
-                            imageVector = if (window.isMaximized) {
-                                Icons.Outlined.CloseFullscreen
-                            } else {
-                                Icons.Outlined.OpenInFull
-                            },
+                            imageVector = if (window.isMaximized) Icons.Outlined.CloseFullscreen else Icons.Outlined.OpenInFull,
                             contentDescription = "Maximizar o restaurar",
                             tint = TitaniumSecondary,
                             modifier = Modifier.size(17.dp)
                         )
                     }
-                    IconButton(
-                        onClick = onOpenExternal,
-                        modifier = Modifier.testTag("window_external_${window.id}")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.OpenInNew,
-                            contentDescription = "Abrir fuera",
-                            tint = TitaniumSecondary,
-                            modifier = Modifier.size(17.dp)
-                        )
+                    IconButton(onClick = onClose) {
+                        Icon(Icons.Outlined.Close, contentDescription = "Cerrar ventana", tint = TitaniumPrimary, modifier = Modifier.size(18.dp))
                     }
-                    IconButton(
-                        onClick = onClose,
-                        modifier = Modifier.testTag("window_close_${window.id}")
+                }
+
+                if (showAddressBar) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(ObsidianElevated)
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Close,
-                            contentDescription = "Cerrar ventana",
-                            tint = TitaniumPrimary,
-                            modifier = Modifier.size(18.dp)
+                        Icon(Icons.Outlined.Language, contentDescription = null, tint = CyanPresence, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        BasicTextField(
+                            value = addressDraft,
+                            onValueChange = { addressDraft = it },
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodySmall.copy(color = TitaniumPrimary),
+                            cursorBrush = SolidColor(CyanPresence),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                            keyboardActions = KeyboardActions(onGo = {
+                                val (resolved, _) = InAppUrlResolver.resolve(addressDraft, window.kind)
+                                webView.loadUrl(resolved)
+                                showAddressBar = false
+                            }),
+                            modifier = Modifier.weight(1f)
                         )
+                        IconButton(onClick = { webView.reload() }) {
+                            Icon(Icons.Outlined.Refresh, contentDescription = "Recargar", tint = TitaniumSecondary, modifier = Modifier.size(18.dp))
+                        }
+                        IconButton(onClick = onBookmark) {
+                            Icon(Icons.Outlined.BookmarkAdd, contentDescription = "Guardar marcador", tint = CyanPresence, modifier = Modifier.size(18.dp))
+                        }
+                        if (window.kind == InAppWindowKind.YOUTUBE) {
+                            IconButton(onClick = onAddQueue) {
+                                Icon(Icons.Outlined.QueueMusic, contentDescription = "Añadir a cola", tint = CyanPresence, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                        IconButton(onClick = onOpenExternal) {
+                            Icon(Icons.Outlined.OpenInNew, contentDescription = "Abrir fuera", tint = TitaniumSecondary, modifier = Modifier.size(18.dp))
+                        }
                     }
                 }
 
@@ -401,9 +481,7 @@ private fun FloatingDesktopWindow(
                         progress = { progress / 100f },
                         color = CyanPresence,
                         trackColor = ObsidianOutline,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(2.dp)
+                        modifier = Modifier.fillMaxWidth().height(2.dp)
                     )
                 }
 
@@ -413,9 +491,7 @@ private fun FloatingDesktopWindow(
                             (webView.parent as? ViewGroup)?.removeView(webView)
                             webView
                         },
-                        update = { view ->
-                            view.visibility = View.VISIBLE
-                        },
+                        update = { view -> view.visibility = View.VISIBLE },
                         modifier = Modifier
                             .fillMaxSize()
                             .clip(RoundedCornerShape(bottomStart = 18.dp, bottomEnd = 18.dp))
@@ -460,9 +536,12 @@ private fun FloatingDesktopWindow(
 private fun createConfiguredWebView(
     context: android.content.Context,
     initialUrl: String,
+    adBlockEnabled: () -> Boolean,
     shouldAutoPlay: () -> Boolean,
     onProgress: (Int) -> Unit,
-    onTitle: (String) -> Unit
+    onTitle: (String) -> Unit,
+    onShowCustomView: (View, WebChromeClient.CustomViewCallback) -> Unit,
+    onHideCustomView: () -> Unit
 ): WebView {
     return WebView(context).apply {
         setBackgroundColor(android.graphics.Color.rgb(8, 12, 19))
@@ -481,7 +560,7 @@ private fun createConfiguredWebView(
             loadWithOverviewMode = true
             useWideViewPort = true
             setSupportMultipleWindows(false)
-            userAgentString = settings.userAgentString + " CapitainInApp/1.0"
+            userAgentString = settings.userAgentString + " CapitainInApp/2.0"
         }
         webChromeClient = object : WebChromeClient() {
             override fun onProgressChanged(view: WebView?, newProgress: Int) {
@@ -491,8 +570,26 @@ private fun createConfiguredWebView(
             override fun onReceivedTitle(view: WebView?, title: String?) {
                 if (!title.isNullOrBlank()) onTitle(title)
             }
+
+            override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
+                if (view != null && callback != null) onShowCustomView(view, callback)
+            }
+
+            override fun onHideCustomView() {
+                onHideCustomView()
+            }
         }
         webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
+                if (adBlockEnabled()) {
+                    val host = request?.url?.host?.lowercase().orEmpty()
+                    if (blockedAdHosts.any { host == it || host.endsWith(".$it") }) {
+                        return WebResourceResponse("text/plain", "UTF-8", ByteArrayInputStream(ByteArray(0)))
+                    }
+                }
+                return super.shouldInterceptRequest(view, request)
+            }
+
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                 val uri = request?.url ?: return true
                 val scheme = uri.scheme?.lowercase().orEmpty()

@@ -12,8 +12,11 @@
     <string name="onboarding_skip_limited">Continuar sin token</string>
     <string name="nav_command">Comando</string>
     <string name="nav_theater">Informe</string>
+    <string name="nav_agenda">Agenda</string>
+    <string name="nav_memory">Memoria</string>
     <string name="nav_privileges">Privilegios</string>
     <string name="nav_audit">Registro</string>
+    <string name="nav_settings">Ajustes</string>
     <string name="state_idle">En reposo</string>
     <string name="state_listening">Escuchando</string>
     <string name="state_speaking">Hablando</string>

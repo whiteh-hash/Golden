@@ -8,6 +8,9 @@ import java.util.Locale
 sealed interface DeterministicMatch {
     data class LocalAnswer(val text: String) : DeterministicMatch
     data class ToolRequest(val name: String, val argsJson: String) : DeterministicMatch
+    data class WindowCommand(val action: String, val targetHint: String = "") : DeterministicMatch
+    data class RoutineTrigger(val name: String) : DeterministicMatch
+    data object UndoRequest : DeterministicMatch
     data class InAppWindowRequest(
         val urlOrQuery: String,
         val title: String,
@@ -23,6 +26,12 @@ object DeterministicRouter {
     )
     private val brightnessRegex = Regex("""(?:brillo).{0,16}?(\d{1,3})""", RegexOption.IGNORE_CASE)
     private val volumeRegex = Regex("""(?:volumen).{0,16}?(\d{1,3})""", RegexOption.IGNORE_CASE)
+    private val alarmRegex = Regex("""(?:alarma).{0,16}?(\d{1,2})[:h](\d{2})""", RegexOption.IGNORE_CASE)
+    private val timerMinRegex = Regex("""(?:temporizador|timer).{0,16}?(\d{1,3})\s*(?:min|minutos?)""", RegexOption.IGNORE_CASE)
+    private val timerSecRegex = Regex("""(?:temporizador|timer).{0,16}?(\d{1,4})\s*(?:seg|segundos?)""", RegexOption.IGNORE_CASE)
+    private val remindInRegex = Regex("""(?:recu[eé]rdame)\s+(.+?)\s+en\s+(\d{1,3})\s*(?:min|minutos?)""", RegexOption.IGNORE_CASE)
+    private val noteRegex = Regex("""^(?:anota|apunta|guarda\s+nota)[:\s]+(.+)$""", RegexOption.IGNORE_CASE)
+    private val weatherCityRegex = Regex("""(?:clima|tiempo)\s+(?:en|de)\s+([a-zA-ZáéíóúÁÉÍÓÚñÑ ]{2,40})""", RegexOption.IGNORE_CASE)
 
     private val openYtSearchPlayRegex = Regex(
         """(?:abre|abrir|inicia|iniciar|ve\s+a|entra\s+a)\s+youtube[,\s]+(?:y\s+)?(?:busca|buscar|pon|poner|reproduce|reproducir)\s+(.+)""",
@@ -51,7 +60,8 @@ object DeterministicRouter {
     private val nonMusicWords = setOf(
         "no molestar", "wifi", "bluetooth", "brillo", "volumen", "informe", "briefing",
         "alarma", "ajustes", "configuración", "configuracion", "noticias", "clima",
-        "youtube", "whatsapp", "spotify", "instagram", "tiktok", "chrome"
+        "youtube", "whatsapp", "spotify", "instagram", "tiktok", "chrome", "linterna",
+        "temporizador", "pausa", "siguiente", "anterior"
     )
 
     fun tryMatch(rawInput: String): DeterministicMatch? {
@@ -59,9 +69,104 @@ object DeterministicRouter {
         if (original.isEmpty()) return null
         val text = original.lowercase(Locale.ROOT)
 
+        if (text.contains("deshacer") || text.contains("deshaz eso") || text == "deshaz") {
+            return DeterministicMatch.UndoRequest
+        }
+        if (text == "cierra youtube" || text == "cerrar youtube") {
+            return DeterministicMatch.WindowCommand("close", "youtube")
+        }
+        if (text == "minimiza youtube" || text == "minimizar youtube") {
+            return DeterministicMatch.WindowCommand("minimize", "youtube")
+        }
+        if (text == "maximiza youtube" || text == "maximizar youtube") {
+            return DeterministicMatch.WindowCommand("maximize", "youtube")
+        }
+        if (text.contains("divide pantalla") || text.contains("mosaico")) {
+            return DeterministicMatch.WindowCommand("tile")
+        }
+        if (text.contains("cierra todas las ventanas") || text == "cierra ventanas") {
+            return DeterministicMatch.WindowCommand("close_all")
+        }
+        if (text == "modo noche" || text == "activa modo noche") {
+            return DeterministicMatch.RoutineTrigger("Modo noche")
+        }
+        if (text == "modo enfoque" || text == "activa modo enfoque") {
+            return DeterministicMatch.RoutineTrigger("Modo enfoque")
+        }
+        if (text == "buenos días" || text == "buenos dias") {
+            return DeterministicMatch.RoutineTrigger("Buenos días")
+        }
+
         if (text.contains("qué hora") || text.contains("que hora") || text == "hora") {
             val fmt = SimpleDateFormat("HH:mm", Locale.forLanguageTag("es-419"))
             return DeterministicMatch.LocalAnswer("Son las ${fmt.format(Date())}, jefe.")
+        }
+        if (text.contains("enciende linterna") || text.contains("prende linterna") || text.contains("activa linterna")) {
+            return DeterministicMatch.ToolRequest("set_flashlight", JSONObject().put("enabled", true).toString())
+        }
+        if (text.contains("apaga linterna") || text.contains("desactiva linterna")) {
+            return DeterministicMatch.ToolRequest("set_flashlight", JSONObject().put("enabled", false).toString())
+        }
+        if (text == "pausa" || text == "pausa la música" || text == "pausa la musica" || text == "reanuda" || text == "play") {
+            return DeterministicMatch.ToolRequest("media_control", JSONObject().put("action", "play_pause").toString())
+        }
+        if (text.contains("siguiente canción") || text.contains("siguiente cancion") || text == "siguiente pista") {
+            return DeterministicMatch.ToolRequest("media_control", JSONObject().put("action", "next").toString())
+        }
+        if (text.contains("canción anterior") || text.contains("cancion anterior") || text == "pista anterior") {
+            return DeterministicMatch.ToolRequest("media_control", JSONObject().put("action", "previous").toString())
+        }
+        if (text.contains("lee mis notificaciones") || text.contains("leer notificaciones")) {
+            return DeterministicMatch.ToolRequest("read_recent_notifications", JSONObject().put("limit", 6).toString())
+        }
+
+        alarmRegex.find(text)?.let { m ->
+            val h = m.groupValues[1].toIntOrNull() ?: return@let
+            val min = m.groupValues[2].toIntOrNull() ?: return@let
+            return DeterministicMatch.ToolRequest(
+                "set_alarm",
+                JSONObject().put("hour", h).put("minute", min).put("label", "Alarma C.A.P.I.T.A.I.N.").toString()
+            )
+        }
+        timerMinRegex.find(text)?.let { m ->
+            val mins = m.groupValues[1].toIntOrNull() ?: return@let
+            return DeterministicMatch.ToolRequest(
+                "start_timer",
+                JSONObject().put("seconds", mins * 60).put("label", "Temporizador $mins min").toString()
+            )
+        }
+        timerSecRegex.find(text)?.let { m ->
+            val secs = m.groupValues[1].toIntOrNull() ?: return@let
+            return DeterministicMatch.ToolRequest(
+                "start_timer",
+                JSONObject().put("seconds", secs).put("label", "Temporizador $secs s").toString()
+            )
+        }
+        remindInRegex.find(original)?.let { m ->
+            val title = m.groupValues[1].trim()
+            val mins = m.groupValues[2].toIntOrNull() ?: 5
+            if (title.isNotBlank()) {
+                return DeterministicMatch.ToolRequest(
+                    "add_task",
+                    JSONObject().put("title", title).put("in_minutes", mins).toString()
+                )
+            }
+        }
+        noteRegex.find(original)?.let { m ->
+            val content = m.groupValues[1].trim()
+            if (content.isNotBlank()) {
+                return DeterministicMatch.ToolRequest(
+                    "add_note",
+                    JSONObject().put("title", content.take(32)).put("content", content).toString()
+                )
+            }
+        }
+        weatherCityRegex.find(original)?.let { m ->
+            val city = m.groupValues[1].trim()
+            return DeterministicMatch.ToolRequest("get_weather", JSONObject().put("city", city).toString())
+        }
+        if (text.contains("dime el clima") || text.contains("qué clima") || text.contains("que clima") || text == "clima") {
+            return DeterministicMatch.ToolRequest("get_weather", JSONObject().put("city", "").toString())
         }
 
         openYtSearchPlayRegex.find(original)?.let { match ->

@@ -1,6 +1,7 @@
 package com.example
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -9,6 +10,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.biometric.BiometricManager
@@ -29,14 +31,20 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Bookmarks
+import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.outlined.Bookmarks
+import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -54,8 +62,10 @@ import androidx.compose.material3.NavigationDrawerItemDefaults
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -79,14 +89,18 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.system.CapitainTileService
 import com.example.tools.PendingConfirmation
 import com.example.ui.AppDestination
 import com.example.ui.CapitainViewModel
 import com.example.ui.presence.EdgeAuraFrame
+import com.example.ui.screens.AgendaToolsScreen
 import com.example.ui.screens.AuditScreen
 import com.example.ui.screens.CommandScreen
+import com.example.ui.screens.MemoryHubScreen
 import com.example.ui.screens.OnboardingTokenScreen
 import com.example.ui.screens.PrivilegesConsentScreen
+import com.example.ui.screens.SystemHubScreen
 import com.example.ui.windows.InAppWindowOverlay
 import com.example.ui.theme.AmberAttention
 import com.example.ui.theme.CapitainTheme
@@ -103,14 +117,25 @@ import kotlinx.coroutines.launch
 
 class MainActivity : FragmentActivity() {
     private val viewModel: CapitainViewModel by viewModels()
+    private val pendingVoiceLaunch = mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        if (intent?.getBooleanExtra(CapitainTileService.EXTRA_START_VOICE, false) == true) {
+            pendingVoiceLaunch.value = true
+        }
         setContent {
-            CapitainTheme {
+            val rootUiState by viewModel.uiState.collectAsStateWithLifecycle()
+            CapitainTheme(
+                accentTheme = rootUiState.settings.accentTheme,
+                highContrast = rootUiState.settings.highContrast,
+                fontScaleBoost = rootUiState.settings.fontScaleBoost
+            ) {
                 CapitainRoot(
                     viewModel = viewModel,
+                    pendingVoiceLaunch = pendingVoiceLaunch.value,
+                    onConsumeVoiceLaunch = { pendingVoiceLaunch.value = false },
                     onRequestBiometric = { title, subtitle, onSuccess, onCancel ->
                         launchBiometricPrompt(title, subtitle, onSuccess, onCancel)
                     },
@@ -123,6 +148,14 @@ class MainActivity : FragmentActivity() {
                     }
                 )
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.getBooleanExtra(CapitainTileService.EXTRA_START_VOICE, false)) {
+            pendingVoiceLaunch.value = true
         }
     }
 
@@ -165,6 +198,8 @@ class MainActivity : FragmentActivity() {
 @Composable
 private fun CapitainRoot(
     viewModel: CapitainViewModel,
+    pendingVoiceLaunch: Boolean,
+    onConsumeVoiceLaunch: () -> Unit,
     onRequestBiometric: (String, String, () -> Unit, () -> Unit) -> Unit,
     onSetSecureFlag: (Boolean) -> Unit
 ) {
@@ -173,13 +208,25 @@ private fun CapitainRoot(
     val shizukuSnapshot by viewModel.shizukuSnapshot.collectAsStateWithLifecycle()
     val amplitude by viewModel.amplitude.collectAsStateWithLifecycle()
     val activeSpokenSegment by viewModel.activeSpokenSegment.collectAsStateWithLifecycle()
+    val availableVoices by viewModel.availableVoices.collectAsStateWithLifecycle()
+    val sensors by viewModel.sensors.collectAsStateWithLifecycle()
+    val latestUndo by viewModel.latestUndo.collectAsStateWithLifecycle()
     val conversation by viewModel.conversation.collectAsStateWithLifecycle()
+    val rawEpisodes by viewModel.rawEpisodes.collectAsStateWithLifecycle()
+    val facts by viewModel.facts.collectAsStateWithLifecycle()
+    val tasks by viewModel.tasks.collectAsStateWithLifecycle()
+    val notes by viewModel.notes.collectAsStateWithLifecycle()
+    val routines by viewModel.routines.collectAsStateWithLifecycle()
+    val bookmarks by viewModel.bookmarks.collectAsStateWithLifecycle()
+    val mediaQueue by viewModel.mediaQueue.collectAsStateWithLifecycle()
+    val notifications by viewModel.notifications.collectAsStateWithLifecycle()
     val consents by viewModel.consents.collectAsStateWithLifecycle()
     val auditLogs by viewModel.auditLogs.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
+    var pendingContactQuery by remember { mutableStateOf("") }
     val sensitiveVisible = uiState.destination == AppDestination.COMMAND && uiState.activeReport?.isSensitive == true
 
     DisposableEffect(sensitiveVisible) {
@@ -206,12 +253,62 @@ private fun CapitainRoot(
         }
     }
 
+    LaunchedEffect(latestUndo?.id) {
+        val undo = latestUndo ?: return@LaunchedEffect
+        val result = snackbarHostState.showSnackbar(
+            message = undo.label,
+            actionLabel = "Deshacer",
+            duration = SnackbarDuration.Short
+        )
+        if (result == SnackbarResult.ActionPerformed) {
+            viewModel.undoLastAction()
+        }
+    }
+
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { result ->
         val micGranted = result[Manifest.permission.RECORD_AUDIO] == true ||
             ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         viewModel.toggleVoiceSession(micGranted)
+    }
+
+    val visionPickerLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.analyzeVisionImageUri(uri)
+        }
+    }
+
+    val audioPickerLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.playLocalAudioUri(uri)
+        }
+    }
+
+    val calendarPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            viewModel.refreshCalendar()
+        }
+    }
+
+    val contactsPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            viewModel.searchContacts(pendingContactQuery)
+        }
+    }
+
+    val locationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        viewModel.refreshWeather()
     }
 
     fun requestVoiceToggle() {
@@ -227,6 +324,18 @@ private fun CapitainRoot(
                 }
             }.toTypedArray()
             permissionLauncher.launch(perms)
+        }
+    }
+
+    DisposableEffect(viewModel) {
+        viewModel.onExternalVoiceTrigger = { requestVoiceToggle() }
+        onDispose { viewModel.onExternalVoiceTrigger = null }
+    }
+
+    LaunchedEffect(pendingVoiceLaunch, uiState.onboarded) {
+        if (pendingVoiceLaunch && uiState.onboarded) {
+            onConsumeVoiceLaunch()
+            requestVoiceToggle()
         }
     }
 
@@ -381,6 +490,88 @@ private fun CapitainRoot(
                                 onSaveReport = { viewModel.saveActiveReportToMemory() },
                                 onCloseReport = { viewModel.closeReport() }
                             )
+                            AppDestination.AGENDA -> AgendaToolsScreen(
+                                weather = uiState.weather,
+                                weatherLoading = uiState.weatherLoading,
+                                sensors = sensors,
+                                tasks = tasks,
+                                routines = routines,
+                                notifications = notifications,
+                                calendarEvents = uiState.calendarEvents,
+                                contacts = uiState.contacts,
+                                podcasts = uiState.podcasts,
+                                notificationListenerEnabled = viewModel.isNotificationListenerEnabled(),
+                                onStartSensors = { viewModel.startUiSensors() },
+                                onStopSensors = { viewModel.stopUiSensors() },
+                                onRefreshWeather = {
+                                    val hasLoc = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+                                        ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+                                    if (hasLoc || uiState.settings.defaultCity.isNotBlank()) {
+                                        viewModel.refreshWeather()
+                                    } else {
+                                        locationPermissionLauncher.launch(
+                                            arrayOf(
+                                                Manifest.permission.ACCESS_COARSE_LOCATION,
+                                                Manifest.permission.ACCESS_FINE_LOCATION
+                                            )
+                                        )
+                                    }
+                                },
+                                onToggleTorch = { viewModel.toggleTorch() },
+                                onMediaAction = { viewModel.mediaAction(it) },
+                                onPickLocalAudio = { audioPickerLauncher.launch("audio/*") },
+                                onPickVisionImage = {
+                                    visionPickerLauncher.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                    )
+                                },
+                                onAddTask = { title, mins -> viewModel.addTask(title, mins) },
+                                onToggleTaskDone = { id, done -> viewModel.toggleTaskDone(id, done) },
+                                onDeleteTask = { viewModel.deleteTask(it) },
+                                onRunRoutine = { viewModel.runRoutine(it) },
+                                onRequestCalendar = {
+                                    if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED) {
+                                        viewModel.refreshCalendar()
+                                    } else {
+                                        calendarPermissionLauncher.launch(Manifest.permission.READ_CALENDAR)
+                                    }
+                                },
+                                onSearchContacts = { query ->
+                                    pendingContactQuery = query
+                                    if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED) {
+                                        viewModel.searchContacts(query)
+                                    } else {
+                                        contactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
+                                    }
+                                },
+                                onDialContact = { viewModel.dialContact(it) },
+                                onOpenNotificationSettings = { viewModel.openNotificationSettings() },
+                                onReplyNotification = { key, msg -> viewModel.replyNotification(key, msg) },
+                                onClearNotifications = { viewModel.clearNotifications() },
+                                onLoadPodcastFeed = { viewModel.loadPodcastFeed(it) },
+                                onPlayPodcast = { viewModel.playPodcastEpisode(it) }
+                            )
+                            AppDestination.MEMORY -> MemoryHubScreen(
+                                facts = facts,
+                                notes = notes,
+                                bookmarks = bookmarks,
+                                mediaQueue = mediaQueue,
+                                episodes = rawEpisodes,
+                                exportedBackupPayload = uiState.exportedBackupPayload,
+                                onAddFact = { k, v -> viewModel.addFact(k, v) },
+                                onDeleteFact = { viewModel.deleteFact(it) },
+                                onAddNote = { t, c -> viewModel.addNote(t, c) },
+                                onDeleteNote = { viewModel.deleteNote(it) },
+                                onOpenUrlInWindow = { url, title, kind, autoPlay ->
+                                    viewModel.openInAppWindow(url, title, kind, autoPlay)
+                                },
+                                onDeleteBookmark = { viewModel.deleteBookmark(it) },
+                                onRemoveFromQueue = { viewModel.removeFromMediaQueue(it) },
+                                onDeleteEpisode = { viewModel.deleteEpisode(it) },
+                                onExportEncryptedBackup = { viewModel.exportEncryptedBackup(it) },
+                                onDismissBackupExport = { viewModel.dismissBackupExport() },
+                                onImportEncryptedBackup = { payload, pass -> viewModel.importEncryptedBackup(payload, pass) }
+                            )
                             AppDestination.PRIVILEGES -> PrivilegesConsentScreen(
                                 snapshot = shizukuSnapshot,
                                 consents = consents,
@@ -399,6 +590,23 @@ private fun CapitainRoot(
                                 onClearCache = { viewModel.clearScraperCache() },
                                 onWipeMemory = { viewModel.wipeMemory() }
                             )
+                            AppDestination.SETTINGS -> SystemHubScreen(
+                                settings = uiState.settings,
+                                voices = availableVoices,
+                                diagnostics = uiState.diagnostics,
+                                keyUsage = uiState.keyUsage,
+                                modelLatencyText = uiState.modelLatencyText,
+                                updateResult = uiState.updateResult,
+                                diagnosticJson = uiState.diagnosticJson,
+                                onUpdateSettings = { viewModel.updateSettings(it) },
+                                onProbeLatency = { viewModel.probeModelLatency(it) },
+                                onFetchKeyUsage = { viewModel.fetchKeyUsage() },
+                                onOpenBatterySettings = { viewModel.openBatterySettings() },
+                                onOpenNotificationSettings = { viewModel.openNotificationSettings() },
+                                onSelfWhitelistBattery = { viewModel.selfWhitelistBattery() },
+                                onExportDiagnostic = { viewModel.exportDiagnosticBundle() },
+                                onCheckGitHubUpdate = { viewModel.checkGitHubUpdate(it) }
+                            )
                         }
                     }
                 }
@@ -408,12 +616,15 @@ private fun CapitainRoot(
         if (uiState.floatingWindows.isNotEmpty()) {
             InAppWindowOverlay(
                 windows = uiState.floatingWindows,
+                adBlockEnabled = uiState.settings.adBlockEnabled,
                 onBringToFront = { viewModel.bringWindowToFront(it) },
                 onMoveWindow = { id, x, y -> viewModel.moveWindow(id, x, y) },
                 onResizeWindow = { id, w, h -> viewModel.resizeWindow(id, w, h) },
                 onToggleMinimize = { viewModel.toggleMinimizeWindow(it) },
                 onToggleMaximize = { viewModel.toggleMaximizeWindow(it) },
-                onCloseWindow = { viewModel.closeWindow(it) }
+                onCloseWindow = { viewModel.closeWindow(it) },
+                onSaveBookmark = { title, url, kind -> viewModel.saveBookmark(title, url, kind) },
+                onAddToQueue = { title, url -> viewModel.addToMediaQueue(title, url) }
             )
         }
 
@@ -633,12 +844,18 @@ private fun ActionConfirmationDialog(
 @Composable
 private fun destinationLabel(dest: AppDestination): String = when (dest) {
     AppDestination.COMMAND -> stringResource(R.string.nav_command)
+    AppDestination.AGENDA -> stringResource(R.string.nav_agenda)
+    AppDestination.MEMORY -> stringResource(R.string.nav_memory)
     AppDestination.PRIVILEGES -> stringResource(R.string.nav_privileges)
     AppDestination.AUDIT -> stringResource(R.string.nav_audit)
+    AppDestination.SETTINGS -> stringResource(R.string.nav_settings)
 }
 
 private fun destinationIcon(dest: AppDestination, selected: Boolean) = when (dest) {
     AppDestination.COMMAND -> if (selected) Icons.Filled.GraphicEq else Icons.Outlined.GraphicEq
+    AppDestination.AGENDA -> if (selected) Icons.Filled.CalendarMonth else Icons.Outlined.CalendarMonth
+    AppDestination.MEMORY -> if (selected) Icons.Filled.Bookmarks else Icons.Outlined.Bookmarks
     AppDestination.PRIVILEGES -> if (selected) Icons.Filled.Shield else Icons.Outlined.Shield
     AppDestination.AUDIT -> if (selected) Icons.Filled.History else Icons.Outlined.History
+    AppDestination.SETTINGS -> if (selected) Icons.Filled.Tune else Icons.Outlined.Tune
 }

@@ -6,10 +6,27 @@ import android.security.keystore.KeyProperties
 import android.util.Base64
 import java.security.KeyStore
 import java.security.MessageDigest
+import java.security.SecureRandom
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
+import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.PBEKeySpec
+import javax.crypto.spec.SecretKeySpec
+
+enum class CapitainAccentTheme(val id: String, val label: String) {
+    CYAN("cyan", "Cian"),
+    EMERALD("emerald", "Esmeralda"),
+    AMBER("amber", "Ámbar"),
+    TITANIUM("titanium", "Titanio");
+
+    companion object {
+        fun fromId(raw: String?): CapitainAccentTheme {
+            return entries.firstOrNull { it.id.equals(raw, ignoreCase = true) } ?: CYAN
+        }
+    }
+}
 
 class SecureTokenStore(context: Context) {
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -66,11 +83,13 @@ class SecureTokenStore(context: Context) {
     }
 
     fun getActiveModel(): String = prefs.getString(KEY_ACTIVE_MODEL, DEFAULT_MODEL) ?: DEFAULT_MODEL
+    fun getPreferredModelOverride(): String = prefs.getString(KEY_PREFERRED_MODEL, "").orEmpty()
+    fun setPreferredModelOverride(model: String) {
+        prefs.edit().putString(KEY_PREFERRED_MODEL, model.trim()).apply()
+    }
 
     fun getLastLatencyMs(): Long = prefs.getLong(KEY_LAST_LATENCY, 0L)
-
     fun getCallCount(): Long = prefs.getLong(KEY_CALL_COUNT, 0L)
-
     fun incrementCallCount() {
         prefs.edit().putLong(KEY_CALL_COUNT, getCallCount() + 1L).apply()
     }
@@ -78,14 +97,142 @@ class SecureTokenStore(context: Context) {
     fun setReducedMotion(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_REDUCED_MOTION, enabled).apply()
     }
-
     fun isReducedMotion(): Boolean = prefs.getBoolean(KEY_REDUCED_MOTION, false)
 
     fun setOnboardingCompleted(completed: Boolean) {
         prefs.edit().putBoolean(KEY_ONBOARDED, completed).apply()
     }
-
     fun isOnboardingCompleted(): Boolean = prefs.getBoolean(KEY_ONBOARDED, false)
+
+    fun getSpeechRate(): Float = prefs.getFloat(KEY_SPEECH_RATE, 1.04f).coerceIn(0.65f, 1.6f)
+    fun setSpeechRate(rate: Float) {
+        prefs.edit().putFloat(KEY_SPEECH_RATE, rate.coerceIn(0.65f, 1.6f)).apply()
+    }
+
+    fun getSpeechPitch(): Float = prefs.getFloat(KEY_SPEECH_PITCH, 1.0f).coerceIn(0.7f, 1.35f)
+    fun setSpeechPitch(pitch: Float) {
+        prefs.edit().putFloat(KEY_SPEECH_PITCH, pitch.coerceIn(0.7f, 1.35f)).apply()
+    }
+
+    fun getSelectedVoiceName(): String = prefs.getString(KEY_VOICE_NAME, "").orEmpty()
+    fun setSelectedVoiceName(name: String) {
+        prefs.edit().putString(KEY_VOICE_NAME, name.trim()).apply()
+    }
+
+    fun isPreferOfflineStt(): Boolean = prefs.getBoolean(KEY_PREFER_OFFLINE_STT, false)
+    fun setPreferOfflineStt(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_PREFER_OFFLINE_STT, enabled).apply()
+    }
+
+    fun isContinuousLoop(): Boolean = prefs.getBoolean(KEY_CONTINUOUS_LOOP, false)
+    fun setContinuousLoop(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_CONTINUOUS_LOOP, enabled).apply()
+    }
+
+    fun isCarMode(): Boolean = prefs.getBoolean(KEY_CAR_MODE, false)
+    fun setCarMode(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_CAR_MODE, enabled).apply()
+    }
+
+    fun isQuietHoursEnabled(): Boolean = prefs.getBoolean(KEY_QUIET_HOURS, false)
+    fun setQuietHoursEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_QUIET_HOURS, enabled).apply()
+    }
+
+    fun getQuietStartHour(): Int = prefs.getInt(KEY_QUIET_START, 23).coerceIn(0, 23)
+    fun getQuietEndHour(): Int = prefs.getInt(KEY_QUIET_END, 7).coerceIn(0, 23)
+    fun setQuietHoursRange(startHour: Int, endHour: Int) {
+        prefs.edit()
+            .putInt(KEY_QUIET_START, startHour.coerceIn(0, 23))
+            .putInt(KEY_QUIET_END, endHour.coerceIn(0, 23))
+            .apply()
+    }
+
+    fun isShakeToTalkEnabled(): Boolean = prefs.getBoolean(KEY_SHAKE_TO_TALK, false)
+    fun setShakeToTalkEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_SHAKE_TO_TALK, enabled).apply()
+    }
+
+    fun isStrictLocalOnly(): Boolean = prefs.getBoolean(KEY_STRICT_LOCAL_ONLY, false)
+    fun setStrictLocalOnly(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_STRICT_LOCAL_ONLY, enabled).apply()
+    }
+
+    fun getAccentTheme(): CapitainAccentTheme = CapitainAccentTheme.fromId(prefs.getString(KEY_ACCENT_THEME, "cyan"))
+    fun setAccentTheme(theme: CapitainAccentTheme) {
+        prefs.edit().putString(KEY_ACCENT_THEME, theme.id).apply()
+    }
+
+    fun isHighContrast(): Boolean = prefs.getBoolean(KEY_HIGH_CONTRAST, false)
+    fun setHighContrast(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_HIGH_CONTRAST, enabled).apply()
+    }
+
+    fun getFontScaleBoost(): Float = prefs.getFloat(KEY_FONT_SCALE, 1.0f).coerceIn(0.9f, 1.35f)
+    fun setFontScaleBoost(scale: Float) {
+        prefs.edit().putFloat(KEY_FONT_SCALE, scale.coerceIn(0.9f, 1.35f)).apply()
+    }
+
+    fun isAdBlockEnabled(): Boolean = prefs.getBoolean(KEY_AD_BLOCK, true)
+    fun setAdBlockEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_AD_BLOCK, enabled).apply()
+    }
+
+    fun isReadNotificationsAloud(): Boolean = prefs.getBoolean(KEY_READ_NOTIFS, false)
+    fun setReadNotificationsAloud(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_READ_NOTIFS, enabled).apply()
+    }
+
+    fun getDefaultCity(): String = prefs.getString(KEY_DEFAULT_CITY, "").orEmpty()
+    fun setDefaultCity(city: String) {
+        prefs.edit().putString(KEY_DEFAULT_CITY, city.trim()).apply()
+    }
+
+    fun getGithubRepo(): String = prefs.getString(KEY_GITHUB_REPO, "").orEmpty()
+    fun setGithubRepo(repo: String) {
+        prefs.edit().putString(KEY_GITHUB_REPO, repo.trim()).apply()
+    }
+
+    fun getCustomBlocklist(): Set<String> {
+        val raw = prefs.getString(KEY_NOTIF_BLOCKLIST, "").orEmpty()
+        return raw.split(",").map { it.trim().lowercase() }.filter { it.isNotBlank() }.toSet()
+    }
+    fun setCustomBlocklist(packages: Set<String>) {
+        prefs.edit().putString(KEY_NOTIF_BLOCKLIST, packages.joinToString(",")).apply()
+    }
+
+    fun encryptWithPassphrase(plainText: String, passphrase: String): String {
+        val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
+        val key = deriveKey(passphrase, salt)
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.ENCRYPT_MODE, key)
+        val encrypted = cipher.doFinal(plainText.toByteArray(Charsets.UTF_8))
+        val saltB64 = Base64.encodeToString(salt, Base64.NO_WRAP)
+        val ivB64 = Base64.encodeToString(cipher.iv, Base64.NO_WRAP)
+        val dataB64 = Base64.encodeToString(encrypted, Base64.NO_WRAP)
+        return "CAPITAIN_ENC_V1:$saltB64:$ivB64:$dataB64"
+    }
+
+    fun decryptWithPassphrase(payload: String, passphrase: String): Result<String> {
+        return runCatching {
+            val parts = payload.trim().split(":")
+            require(parts.size == 4 && parts[0] == "CAPITAIN_ENC_V1") { "Formato de respaldo inválido" }
+            val salt = Base64.decode(parts[1], Base64.NO_WRAP)
+            val iv = Base64.decode(parts[2], Base64.NO_WRAP)
+            val data = Base64.decode(parts[3], Base64.NO_WRAP)
+            val key = deriveKey(passphrase, salt)
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(TAG_BITS, iv))
+            String(cipher.doFinal(data), Charsets.UTF_8)
+        }
+    }
+
+    private fun deriveKey(passphrase: String, salt: ByteArray): SecretKey {
+        val factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+        val spec = PBEKeySpec(passphrase.toCharArray(), salt, 65_536, 256)
+        val encoded = factory.generateSecret(spec).encoded
+        return SecretKeySpec(encoded, KeyProperties.KEY_ALGORITHM_AES)
+    }
 
     private fun getOrCreateSecretKey(): SecretKey {
         val keyStore = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
@@ -114,10 +261,30 @@ class SecureTokenStore(context: Context) {
         private const val KEY_TOKEN_IV = "token_iv"
         private const val KEY_UPDATED_AT = "updated_at"
         private const val KEY_ACTIVE_MODEL = "active_model"
+        private const val KEY_PREFERRED_MODEL = "preferred_model"
         private const val KEY_LAST_LATENCY = "last_latency"
         private const val KEY_CALL_COUNT = "call_count"
         private const val KEY_REDUCED_MOTION = "reduced_motion"
         private const val KEY_ONBOARDED = "onboarded"
+        private const val KEY_SPEECH_RATE = "speech_rate"
+        private const val KEY_SPEECH_PITCH = "speech_pitch"
+        private const val KEY_VOICE_NAME = "voice_name"
+        private const val KEY_PREFER_OFFLINE_STT = "prefer_offline_stt"
+        private const val KEY_CONTINUOUS_LOOP = "continuous_loop"
+        private const val KEY_CAR_MODE = "car_mode"
+        private const val KEY_QUIET_HOURS = "quiet_hours"
+        private const val KEY_QUIET_START = "quiet_start"
+        private const val KEY_QUIET_END = "quiet_end"
+        private const val KEY_SHAKE_TO_TALK = "shake_to_talk"
+        private const val KEY_STRICT_LOCAL_ONLY = "strict_local_only"
+        private const val KEY_ACCENT_THEME = "accent_theme"
+        private const val KEY_HIGH_CONTRAST = "high_contrast"
+        private const val KEY_FONT_SCALE = "font_scale"
+        private const val KEY_AD_BLOCK = "ad_block"
+        private const val KEY_READ_NOTIFS = "read_notifs"
+        private const val KEY_DEFAULT_CITY = "default_city"
+        private const val KEY_GITHUB_REPO = "github_repo"
+        private const val KEY_NOTIF_BLOCKLIST = "notif_blocklist"
         const val DEFAULT_MODEL = "openrouter/free"
 
         fun sha256Hex(input: String): String {

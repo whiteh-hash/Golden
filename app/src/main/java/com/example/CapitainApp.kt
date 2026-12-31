@@ -2,13 +2,22 @@ package com.example
 
 import android.app.Application
 import com.example.brain.OpenRouterClient
+import com.example.data.ActionUndoManager
 import com.example.data.CapitainDatabase
 import com.example.data.CapitainRepository
 import com.example.scraper.WebScraperEngine
 import com.example.security.SecureTokenStore
 import com.example.shizuku.ShizukuGateway
+import com.example.system.DeviceSensorsEngine
+import com.example.system.MediaControlEngine
+import com.example.system.WeatherEngine
+import com.example.tools.DeviceToolHandlers
 import com.example.tools.ToolBus
 import com.example.voice.VoiceEngine
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 class CapitainApp : Application() {
     lateinit var tokenStore: SecureTokenStore
@@ -17,26 +26,66 @@ class CapitainApp : Application() {
         private set
     lateinit var repository: CapitainRepository
         private set
+    lateinit var undoManager: ActionUndoManager
+        private set
     lateinit var shizukuGateway: ShizukuGateway
         private set
     lateinit var scraperEngine: WebScraperEngine
         private set
     lateinit var openRouterClient: OpenRouterClient
         private set
+    lateinit var sensorsEngine: DeviceSensorsEngine
+        private set
+    lateinit var weatherEngine: WeatherEngine
+        private set
+    lateinit var mediaEngine: MediaControlEngine
+        private set
+    lateinit var deviceToolHandlers: DeviceToolHandlers
+        private set
     lateinit var toolBus: ToolBus
         private set
     lateinit var voiceEngine: VoiceEngine
         private set
+
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     override fun onCreate() {
         super.onCreate()
         tokenStore = SecureTokenStore(this)
         database = CapitainDatabase.getInstance(this)
         repository = CapitainRepository(database)
+        undoManager = ActionUndoManager()
         shizukuGateway = ShizukuGateway(this)
         scraperEngine = WebScraperEngine(this, repository)
         openRouterClient = OpenRouterClient()
-        toolBus = ToolBus(this, shizukuGateway, scraperEngine, repository)
+        sensorsEngine = DeviceSensorsEngine(this)
+        weatherEngine = WeatherEngine(this)
+        mediaEngine = MediaControlEngine(this)
+        deviceToolHandlers = DeviceToolHandlers(
+            context = this,
+            repository = repository,
+            sensors = sensorsEngine,
+            weather = weatherEngine,
+            media = mediaEngine,
+            tokenStore = tokenStore
+        )
+        toolBus = ToolBus(
+            context = this,
+            shizuku = shizukuGateway,
+            scraper = scraperEngine,
+            repository = repository,
+            deviceHandlers = deviceToolHandlers,
+            undoManager = undoManager
+        )
         voiceEngine = VoiceEngine(this)
+        voiceEngine.applyPreferences(
+            voiceName = tokenStore.getSelectedVoiceName(),
+            rate = tokenStore.getSpeechRate(),
+            pitch = tokenStore.getSpeechPitch(),
+            preferOfflineStt = tokenStore.isPreferOfflineStt()
+        )
+        appScope.launch {
+            repository.seedDefaultRoutinesIfEmpty()
+        }
     }
 }
