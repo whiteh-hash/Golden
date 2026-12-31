@@ -340,7 +340,8 @@ class VoiceEngine(private val context: Context) {
     }
 
     fun speakQuickStatus(phrase: String) {
-        if (_isListening.value) return
+        // Status narration must never flush or replace an active assistant response.
+        if (_isListening.value || _isSpeaking.value) return
         val beats = SpeechProsodyEngine.buildBeats(phrase)
         if (beats.isEmpty() || !ttsReady) return
         cancelPendingBeat()
