@@ -32,13 +32,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Shield
-import androidx.compose.material.icons.filled.ViewCarousel
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.Shield
-import androidx.compose.material.icons.outlined.ViewCarousel
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -89,7 +87,6 @@ import com.example.ui.screens.AuditScreen
 import com.example.ui.screens.CommandScreen
 import com.example.ui.screens.OnboardingTokenScreen
 import com.example.ui.screens.PrivilegesConsentScreen
-import com.example.ui.theater.ReportTheaterScreen
 import com.example.ui.theme.AmberAttention
 import com.example.ui.theme.CapitainTheme
 import com.example.ui.theme.CrimsonRisk
@@ -181,7 +178,7 @@ private fun CapitainRoot(
     val snackbarHostState = remember { SnackbarHostState() }
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
-    val sensitiveVisible = uiState.destination == AppDestination.THEATER && uiState.activeReport?.isSensitive == true
+    val sensitiveVisible = uiState.destination == AppDestination.COMMAND && uiState.activeReport?.isSensitive == true
 
     DisposableEffect(sensitiveVisible) {
         onSetSecureFlag(sensitiveVisible)
@@ -358,20 +355,16 @@ private fun CapitainRoot(
                                 onOpenMenu = { scope.launch { drawerState.open() } },
                                 onSubmitPrompt = { viewModel.submitPrompt(it) },
                                 onToggleVoice = { requestVoiceToggle() },
-                                onOpenTheater = { viewModel.navigate(AppDestination.THEATER) },
                                 onOpenTokenModal = { viewModel.openTokenModal(true) },
                                 onKillSwitch = { viewModel.killSwitchAll() },
-                                onOpenSystemBriefing = { viewModel.openSystemBriefingReport() }
-                            )
-                            AppDestination.THEATER -> ReportTheaterScreen(
-                                session = uiState.activeReport,
-                                onSelectIndex = { viewModel.selectReportPanel(it) },
-                                onTogglePlay = { viewModel.toggleReportPlayback() },
-                                onRepeat = { viewModel.repeatReportPanel() },
-                                onTogglePlainText = { viewModel.toggleReportPlainText() },
-                                onChangeMode = { viewModel.changeReportMode(it) },
-                                onSave = { viewModel.saveActiveReportToMemory() },
-                                onClose = { viewModel.closeReport() }
+                                onOpenSystemBriefing = { viewModel.openSystemBriefingReport() },
+                                onSelectReportIndex = { viewModel.selectReportPanel(it) },
+                                onToggleReportPlay = { viewModel.toggleReportPlayback() },
+                                onRepeatReport = { viewModel.repeatReportPanel() },
+                                onToggleReportPlainText = { viewModel.toggleReportPlainText() },
+                                onChangeReportMode = { viewModel.changeReportMode(it) },
+                                onSaveReport = { viewModel.saveActiveReportToMemory() },
+                                onCloseReport = { viewModel.closeReport() }
                             )
                             AppDestination.PRIVILEGES -> PrivilegesConsentScreen(
                                 snapshot = shizukuSnapshot,
@@ -613,14 +606,12 @@ private fun ActionConfirmationDialog(
 @Composable
 private fun destinationLabel(dest: AppDestination): String = when (dest) {
     AppDestination.COMMAND -> stringResource(R.string.nav_command)
-    AppDestination.THEATER -> stringResource(R.string.nav_theater)
     AppDestination.PRIVILEGES -> stringResource(R.string.nav_privileges)
     AppDestination.AUDIT -> stringResource(R.string.nav_audit)
 }
 
 private fun destinationIcon(dest: AppDestination, selected: Boolean) = when (dest) {
     AppDestination.COMMAND -> if (selected) Icons.Filled.GraphicEq else Icons.Outlined.GraphicEq
-    AppDestination.THEATER -> if (selected) Icons.Filled.ViewCarousel else Icons.Outlined.ViewCarousel
     AppDestination.PRIVILEGES -> if (selected) Icons.Filled.Shield else Icons.Outlined.Shield
     AppDestination.AUDIT -> if (selected) Icons.Filled.History else Icons.Outlined.History
 }

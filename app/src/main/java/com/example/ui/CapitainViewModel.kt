@@ -45,7 +45,6 @@ import org.json.JSONObject
 
 enum class AppDestination {
     COMMAND,
-    THEATER,
     PRIVILEGES,
     AUDIT
 }
@@ -148,7 +147,7 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
 
     fun navigate(destination: AppDestination) {
         val current = _uiState.value
-        val dimAura = destination == AppDestination.THEATER && current.aura.phase != AuraPhase.OFF
+        val dimAura = destination == AppDestination.COMMAND && current.activeReport != null && current.aura.phase != AuraPhase.OFF
         _uiState.value = current.copy(
             destination = destination,
             aura = current.aura.copy(dimmed = dimAura)
@@ -786,8 +785,8 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
         )
         _uiState.value = _uiState.value.copy(
             activeReport = session,
-            destination = if (navigateToTheater) AppDestination.THEATER else _uiState.value.destination,
-            aura = _uiState.value.aura.copy(dimmed = navigateToTheater && _uiState.value.aura.phase != AuraPhase.OFF)
+            destination = AppDestination.COMMAND,
+            aura = _uiState.value.aura.copy(dimmed = _uiState.value.aura.phase != AuraPhase.OFF)
         )
     }
 
@@ -818,7 +817,7 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
             return
         }
         _uiState.value = _uiState.value.copy(
-            aura = AuraState(phase = phase, progress = 1f, statusText = label, dimmed = _uiState.value.destination == AppDestination.THEATER)
+            aura = AuraState(phase = phase, progress = 1f, statusText = label, dimmed = _uiState.value.activeReport != null)
         )
         auraFadeJob = viewModelScope.launch {
             delay(480L)

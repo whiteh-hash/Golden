@@ -3,6 +3,9 @@ package com.example.ui.screens
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -70,6 +73,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -90,6 +94,7 @@ import com.example.ui.state.AuraPhase
 import com.example.ui.state.ConversationEntry
 import com.example.ui.state.PresenceMode
 import com.example.ui.state.ReportDisplayMode
+import com.example.ui.theater.ReportTheaterScreen
 import com.example.ui.theme.AmberAttention
 import com.example.ui.theme.CrimsonRisk
 import com.example.ui.theme.CyanDeepContainer
@@ -111,14 +116,41 @@ fun CommandScreen(
     onOpenMenu: () -> Unit,
     onSubmitPrompt: (String) -> Unit,
     onToggleVoice: () -> Unit,
-    onOpenTheater: () -> Unit,
     onOpenTokenModal: () -> Unit,
     onKillSwitch: () -> Unit,
     onOpenSystemBriefing: () -> Unit,
+    onSelectReportIndex: (Int) -> Unit,
+    onToggleReportPlay: () -> Unit,
+    onRepeatReport: () -> Unit,
+    onToggleReportPlainText: () -> Unit,
+    onChangeReportMode: (ReportDisplayMode) -> Unit,
+    onSaveReport: () -> Unit,
+    onCloseReport: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var consoleOpen by remember { mutableStateOf(false) }
     var inputText by remember { mutableStateOf("") }
+    val activeReport = uiState.activeReport
+    val reportActive = activeReport != null
+
+    val orbBgScale by animateFloatAsState(
+        targetValue = when {
+            reportActive -> 0.86f
+            uiState.presenceMode == PresenceMode.WORKING -> 0.65f
+            else -> 1f
+        },
+        animationSpec = tween(durationMillis = 360, easing = FastOutSlowInEasing),
+        label = "orb_bg_scale"
+    )
+    val orbBgAlpha by animateFloatAsState(
+        targetValue = when {
+            reportActive -> 0.28f
+            uiState.presenceMode == PresenceMode.WORKING -> 0.22f
+            else -> 1f
+        },
+        animationSpec = tween(durationMillis = 340, easing = FastOutSlowInEasing),
+        label = "orb_bg_alpha"
+    )
 
     val latestCaption = when {
         uiState.streamingDraft.isNotBlank() -> uiState.streamingDraft
@@ -159,7 +191,7 @@ fun CommandScreen(
                 onOpenSettings = onOpenTokenModal
             )
 
-            Spacer(modifier = Modifier.height(if (compactHeight) 6.dp else 14.dp))
+            Spacer(modifier = Modifier.height(if (compactHeight || reportActive) 4.dp else 12.dp))
 
             LiveStatusPill(
                 mode = uiState.presenceMode,
@@ -174,52 +206,60 @@ fun CommandScreen(
                 }
             )
 
-            val ambientReport = uiState.activeReport
-            AnimatedVisibility(visible = ambientReport != null && ambientReport.mode == ReportDisplayMode.AMBIENT) {
-                ambientReport?.let { rep ->
-                    Surface(
-                        onClick = onOpenTheater,
-                        shape = RoundedCornerShape(50),
-                        color = CyanDeepContainer.copy(alpha = 0.85f),
-                        border = BorderStroke(1.dp, CyanPresence.copy(alpha = 0.55f)),
-                        modifier = Modifier
-                            .padding(top = 8.dp, start = 24.dp, end = 24.dp)
-                            .testTag("ambient_report_chip")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.ViewCarousel,
-                                contentDescription = null,
-                                tint = CyanPresence,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = rep.title,
-                                style = MaterialTheme.typography.labelLarge,
-                                color = TitaniumPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                }
-            }
-
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth(),
                 contentAlignment = Alignment.Center
             ) {
-                if (uiState.presenceMode == PresenceMode.WORKING && uiState.streamingDraft.isNotBlank()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            scaleX = orbBgScale
+                            scaleY = orbBgScale
+                            alpha = orbBgAlpha
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    PresenceOrb(
+                        mode = if (reportActive && uiState.presenceMode == PresenceMode.WORKING) {
+                            PresenceMode.IDLE
+                        } else {
+                            uiState.presenceMode
+                        },
+                        amplitude = amplitude,
+                        reducedMotion = uiState.reducedMotion,
+                        onClick = { if (!reportActive) onToggleVoice() },
+                        orbSize = orbDiameter,
+                        showFloorReflection = !compactHeight && !reportActive,
+                        forceVisible = reportActive || uiState.presenceMode == PresenceMode.WORKING
+                    )
+                }
+
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = reportActive,
+                    enter = fadeIn(tween(260)) + slideInVertically(tween(300, easing = FastOutSlowInEasing)) { it / 7 },
+                    exit = fadeOut(tween(180)) + slideOutVertically(tween(200)) { it / 7 },
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    ReportTheaterScreen(
+                        session = activeReport,
+                        onSelectIndex = onSelectReportIndex,
+                        onTogglePlay = onToggleReportPlay,
+                        onRepeat = onRepeatReport,
+                        onTogglePlainText = onToggleReportPlainText,
+                        onChangeMode = onChangeReportMode,
+                        onSave = onSaveReport,
+                        onClose = onCloseReport
+                    )
+                }
+
+                if (!reportActive && uiState.presenceMode == PresenceMode.WORKING && uiState.streamingDraft.isNotBlank()) {
                     Surface(
                         shape = RoundedCornerShape(18.dp),
-                        color = ObsidianSurface.copy(alpha = 0.9f),
-                        border = BorderStroke(1.dp, CyanPresence.copy(alpha = 0.35f)),
+                        color = ObsidianSurface.copy(alpha = 0.88f),
+                        border = BorderStroke(1.dp, CyanPresence.copy(alpha = 0.42f)),
                         modifier = Modifier
                             .padding(horizontal = 20.dp)
                             .widthIn(max = 620.dp)
@@ -238,127 +278,174 @@ fun CommandScreen(
                             }
                         }
                     }
-                } else {
-                    PresenceOrb(
-                        mode = uiState.presenceMode,
-                        amplitude = amplitude,
-                        reducedMotion = uiState.reducedMotion,
-                        onClick = onToggleVoice,
-                        orbSize = orbDiameter,
-                        showFloorReflection = !compactHeight
-                    )
                 }
             }
 
-            val captionInteraction = remember { MutableInteractionSource() }
-            Text(
-                text = latestCaption,
-                style = MaterialTheme.typography.headlineMedium.copy(
-                    fontSize = if (compactHeight) 18.sp else 21.sp,
-                    lineHeight = if (compactHeight) 24.sp else 28.sp,
-                    fontWeight = FontWeight.Medium
-                ),
-                color = TitaniumPrimary,
-                textAlign = TextAlign.Center,
-                maxLines = if (consoleOpen) 2 else 3,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                    .widthIn(max = 560.dp)
-                    .padding(horizontal = 24.dp)
-                    .clickable(interactionSource = captionInteraction, indication = null) {
-                        consoleOpen = true
+            if (!reportActive) {
+                val captionInteraction = remember { MutableInteractionSource() }
+                Text(
+                    text = latestCaption,
+                    style = MaterialTheme.typography.headlineMedium.copy(
+                        fontSize = if (compactHeight) 18.sp else 21.sp,
+                        lineHeight = if (compactHeight) 24.sp else 28.sp,
+                        fontWeight = FontWeight.Medium
+                    ),
+                    color = TitaniumPrimary,
+                    textAlign = TextAlign.Center,
+                    maxLines = if (consoleOpen) 2 else 3,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .widthIn(max = 560.dp)
+                        .padding(horizontal = 24.dp)
+                        .clickable(interactionSource = captionInteraction, indication = null) {
+                            consoleOpen = true
+                        }
+                        .testTag("stage_caption_text")
+                )
+
+                Spacer(modifier = Modifier.height(if (compactHeight) 10.dp else 18.dp))
+
+                VoiceWaveformBar(
+                    mode = uiState.presenceMode,
+                    amplitude = amplitude,
+                    reducedMotion = uiState.reducedMotion,
+                    modifier = Modifier
+                        .widthIn(max = 460.dp)
+                        .padding(horizontal = 22.dp)
+                )
+
+                Spacer(modifier = Modifier.height(if (compactHeight) 14.dp else 26.dp))
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 40.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val isListening = uiState.presenceMode == PresenceMode.LISTENING
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Surface(
+                            onClick = onToggleVoice,
+                            shape = CircleShape,
+                            color = if (isListening) CyanDeepContainer else Color(0xFF0E1520).copy(alpha = 0.9f),
+                            border = BorderStroke(
+                                width = if (isListening) 2.dp else 1.4.dp,
+                                color = if (isListening) CyanPresence else Color(0xFF3E4C5E)
+                            ),
+                            modifier = Modifier
+                                .size(72.dp)
+                                .testTag("voice_toggle_button")
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = if (isListening) Icons.Outlined.Mic else Icons.Outlined.MicOff,
+                                    contentDescription = if (isListening) {
+                                        stringResource(R.string.stage_action_mute)
+                                    } else {
+                                        stringResource(R.string.stage_action_listen)
+                                    },
+                                    tint = if (isListening) CyanPresence else TitaniumPrimary,
+                                    modifier = Modifier.size(30.dp)
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text(
+                            text = if (isListening) {
+                                stringResource(R.string.stage_action_mute)
+                            } else {
+                                stringResource(R.string.stage_action_listen)
+                            },
+                            style = MaterialTheme.typography.titleMedium,
+                            color = if (isListening) CyanPresence else TitaniumSecondary
+                        )
                     }
-                    .testTag("stage_caption_text")
-            )
 
-            Spacer(modifier = Modifier.height(if (compactHeight) 10.dp else 18.dp))
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Surface(
+                            onClick = onKillSwitch,
+                            shape = CircleShape,
+                            color = Color(0xFF170B0E).copy(alpha = 0.95f),
+                            border = BorderStroke(2.2.dp, CrimsonRisk),
+                            modifier = Modifier
+                                .size(72.dp)
+                                .testTag("stage_kill_switch_button")
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Filled.CallEnd,
+                                    contentDescription = stringResource(R.string.stage_action_end),
+                                    tint = CrimsonRisk,
+                                    modifier = Modifier.size(30.dp)
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text(
+                            text = stringResource(R.string.stage_action_end),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = TitaniumSecondary
+                        )
+                    }
+                }
 
-            VoiceWaveformBar(
-                mode = uiState.presenceMode,
-                amplitude = amplitude,
-                reducedMotion = uiState.reducedMotion,
-                modifier = Modifier
-                    .widthIn(max = 460.dp)
-                    .padding(horizontal = 22.dp)
-            )
-
-            Spacer(modifier = Modifier.height(if (compactHeight) 14.dp else 26.dp))
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 40.dp),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                val isListening = uiState.presenceMode == PresenceMode.LISTENING
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Spacer(modifier = Modifier.height(if (compactHeight) 14.dp else 22.dp))
+            } else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    val isListening = uiState.presenceMode == PresenceMode.LISTENING
                     Surface(
                         onClick = onToggleVoice,
                         shape = CircleShape,
-                        color = if (isListening) CyanDeepContainer else Color(0xFF0E1520).copy(alpha = 0.9f),
-                        border = BorderStroke(
-                            width = if (isListening) 2.dp else 1.4.dp,
-                            color = if (isListening) CyanPresence else Color(0xFF3E4C5E)
-                        ),
+                        color = if (isListening) CyanDeepContainer else Color(0xFF0E1520),
+                        border = BorderStroke(1.4.dp, if (isListening) CyanPresence else Color(0xFF3E4C5E)),
                         modifier = Modifier
-                            .size(72.dp)
-                            .testTag("voice_toggle_button")
+                            .size(48.dp)
+                            .testTag("inline_voice_toggle_button")
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = if (isListening) Icons.Outlined.Mic else Icons.Outlined.MicOff,
-                                contentDescription = if (isListening) {
-                                    stringResource(R.string.stage_action_mute)
-                                } else {
-                                    stringResource(R.string.stage_action_listen)
-                                },
+                                contentDescription = stringResource(R.string.stage_action_listen),
                                 tint = if (isListening) CyanPresence else TitaniumPrimary,
-                                modifier = Modifier.size(30.dp)
+                                modifier = Modifier.size(22.dp)
                             )
                         }
                     }
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Text(
-                        text = if (isListening) {
-                            stringResource(R.string.stage_action_mute)
-                        } else {
-                            stringResource(R.string.stage_action_listen)
-                        },
-                        style = MaterialTheme.typography.titleMedium,
-                        color = if (isListening) CyanPresence else TitaniumSecondary
+                    VoiceWaveformBar(
+                        mode = uiState.presenceMode,
+                        amplitude = amplitude,
+                        reducedMotion = uiState.reducedMotion,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(28.dp)
                     )
-                }
-
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Surface(
                         onClick = onKillSwitch,
                         shape = CircleShape,
-                        color = Color(0xFF170B0E).copy(alpha = 0.95f),
-                        border = BorderStroke(2.2.dp, CrimsonRisk),
+                        color = Color(0xFF170B0E),
+                        border = BorderStroke(1.6.dp, CrimsonRisk),
                         modifier = Modifier
-                            .size(72.dp)
-                            .testTag("stage_kill_switch_button")
+                            .size(48.dp)
+                            .testTag("inline_kill_switch_button")
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = Icons.Filled.CallEnd,
                                 contentDescription = stringResource(R.string.stage_action_end),
                                 tint = CrimsonRisk,
-                                modifier = Modifier.size(30.dp)
+                                modifier = Modifier.size(20.dp)
                             )
                         }
                     }
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Text(
-                        text = stringResource(R.string.stage_action_end),
-                        style = MaterialTheme.typography.titleMedium,
-                        color = TitaniumSecondary
-                    )
                 }
             }
-
-            Spacer(modifier = Modifier.height(if (compactHeight) 14.dp else 24.dp))
 
             CurvedConsoleBezel(
                 onClick = { consoleOpen = !consoleOpen },
@@ -551,7 +638,7 @@ private fun CurvedConsoleBezel(
     val openCd = stringResource(R.string.cd_open_console)
     Box(
         modifier = modifier
-            .height(56.dp)
+            .height(52.dp)
             .clickable(onClick = onClick, onClickLabel = openCd),
         contentAlignment = Alignment.Center
     ) {

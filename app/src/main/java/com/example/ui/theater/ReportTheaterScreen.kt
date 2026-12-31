@@ -111,12 +111,8 @@ fun ReportTheaterScreen(
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(ObsidianVoid, ObsidianSurface, ObsidianVoid)
-                )
-            )
-            .padding(horizontal = 16.dp, vertical = 12.dp)
+            .background(Color.Transparent)
+            .padding(horizontal = 14.dp, vertical = 6.dp)
     ) {
         val wideLayout = isLandscape || maxWidth >= 680.dp
 
@@ -365,10 +361,10 @@ private fun ActivePanelCard(panel: ReportPanel, modifier: Modifier = Modifier) {
     Surface(
         modifier = modifier,
         shape = RoundedCornerShape(18.dp),
-        color = ObsidianElevated,
+        color = ObsidianElevated.copy(alpha = 0.84f),
         border = BorderStroke(
             width = 1.dp,
-            color = if (panel.kind == ReportPanelKind.COVER) CyanPresence.copy(alpha = 0.45f) else ObsidianOutline
+            color = if (panel.kind == ReportPanelKind.COVER) CyanPresence.copy(alpha = 0.55f) else ObsidianOutline.copy(alpha = 0.9f)
         )
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
@@ -501,8 +497,8 @@ private fun PanelTimelineRow(
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(12.dp),
-        color = if (selected) CyanDeepContainer else ObsidianSurface,
-        border = BorderStroke(1.dp, if (selected) CyanPresence else ObsidianOutline),
+        color = if (selected) CyanDeepContainer.copy(alpha = 0.88f) else ObsidianSurface.copy(alpha = 0.78f),
+        border = BorderStroke(1.dp, if (selected) CyanPresence else ObsidianOutline.copy(alpha = 0.85f)),
         modifier = Modifier
             .fillMaxWidth()
             .testTag("theater_panel_row_$index")
@@ -590,8 +586,8 @@ private fun TheaterControlsBar(
 ) {
     Surface(
         shape = RoundedCornerShape(16.dp),
-        color = ObsidianSurface,
-        border = BorderStroke(1.dp, ObsidianOutline),
+        color = ObsidianSurface.copy(alpha = 0.84f),
+        border = BorderStroke(1.dp, ObsidianOutline.copy(alpha = 0.9f)),
         modifier = Modifier.fillMaxWidth()
     ) {
         Row(
