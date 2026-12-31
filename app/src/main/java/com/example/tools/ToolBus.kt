@@ -10,6 +10,7 @@ import com.example.data.ActionUndoManager
 import com.example.data.CapitainRepository
 import com.example.scraper.WebScraperEngine
 import com.example.shizuku.ShizukuGateway
+import com.example.system.HumanTypingEngine
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -169,6 +170,54 @@ class ToolBus(
                     "Ajuste $ns/$key actualizado a $value."
                 }
             }
+            "toggle_dark_mode" -> runPrivileged(toolName, argsJson, ConsentCategory.SYSTEM_SETTINGS, RiskLevel.LOW, actor, modelUsed, confirmed, "Cambiar modo oscuro") {
+                val mode = args.optString("mode", "yes").trim().lowercase()
+                if (mode !in setOf("yes", "no", "auto")) return@runPrivileged Result.failure(IllegalArgumentException("Modo inválido: usa yes, no o auto"))
+                shizuku.execArgv(arrayOf("cmd", "uimode", "night", mode)).map {
+                    val revert = if (mode == "yes") "no" else "yes"
+                    undoManager.push("Revertir tema del sistema", "toggle_dark_mode", JSONObject().put("mode", revert).toString())
+                    when (mode) {
+                        "yes" -> "Modo oscuro del sistema activado."
+                        "no" -> "Modo claro del sistema activado."
+                        else -> "Modo de tema automático activado."
+                    }
+                }
+            }
+            "set_animation_speed" -> runPrivileged(toolName, argsJson, ConsentCategory.SYSTEM_SETTINGS, RiskLevel.LOW, actor, modelUsed, confirmed, "Velocidad de animaciones") {
+                val raw = args.optString("scale", "0.5").trim()
+                val scale = raw.toFloatOrNull()?.coerceIn(0.0f, 2.0f) ?: return@runPrivileged Result.failure(IllegalArgumentException("Escala inválida"))
+                val s = scale.toString()
+                val r1 = shizuku.execArgv(arrayOf("settings", "put", "global", "window_animation_scale", s))
+                val r2 = shizuku.execArgv(arrayOf("settings", "put", "global", "transition_animation_scale", s))
+                val r3 = shizuku.execArgv(arrayOf("settings", "put", "global", "animator_duration_scale", s))
+                if (r1.isFailure || r2.isFailure || r3.isFailure) {
+                    Result.failure(r1.exceptionOrNull() ?: r2.exceptionOrNull() ?: r3.exceptionOrNull() ?: IllegalStateException("Error al ajustar animaciones"))
+                } else {
+                    undoManager.push("Restaurar animaciones a 1.0x", "set_animation_speed", JSONObject().put("scale", "1.0").toString())
+                    Result.success("Animaciones ajustadas a ${s}x.")
+                }
+            }
+            "set_screen_timeout" -> runPrivileged(toolName, argsJson, ConsentCategory.SYSTEM_SETTINGS, RiskLevel.LOW, actor, modelUsed, confirmed, "Tiempo de pantalla") {
+                val secs = args.optInt("seconds", 60).coerceIn(15, 1800)
+                val ms = (secs * 1000).toString()
+                shizuku.execArgv(arrayOf("settings", "put", "system", "screen_off_timeout", ms)).map {
+                    "Tiempo de espera de pantalla ajustado a $secs segundos."
+                }
+            }
+            "set_auto_rotate" -> runPrivileged(toolName, argsJson, ConsentCategory.SYSTEM_SETTINGS, RiskLevel.LOW, actor, modelUsed, confirmed, "Rotación automática") {
+                val enabled = args.optBoolean("enabled", true)
+                shizuku.execArgv(arrayOf("settings", "put", "system", "accelerometer_rotation", if (enabled) "1" else "0")).map {
+                    undoManager.push(if (enabled) "Bloquear rotación" else "Activar rotación", "set_auto_rotate", JSONObject().put("enabled", !enabled).toString())
+                    if (enabled) "Rotación automática activada." else "Rotación automática bloqueada."
+                }
+            }
+            "set_font_scale" -> runPrivileged(toolName, argsJson, ConsentCategory.SYSTEM_SETTINGS, RiskLevel.LOW, actor, modelUsed, confirmed, "Escala de fuente") {
+                val scale = args.optString("scale", "1.0").toFloatOrNull()?.coerceIn(0.85f, 1.45f)
+                    ?: return@runPrivileged Result.failure(IllegalArgumentException("Escala de fuente inválida"))
+                shizuku.execArgv(arrayOf("settings", "put", "system", "font_scale", scale.toString())).map {
+                    "Escala de fuente del sistema ajustada a ${scale}x."
+                }
+            }
             "toggle_wifi" -> runPrivileged(toolName, argsJson, ConsentCategory.NETWORK_POWER, RiskLevel.MEDIUM, actor, modelUsed, confirmed, "Conmutar Wi-Fi") {
                 val enabled = args.optBoolean("enabled", true)
                 shizuku.execArgv(arrayOf("svc", "wifi", if (enabled) "enable" else "disable")).map {
@@ -189,10 +238,22 @@ class ToolBus(
                     if (enabled) "Datos móviles activados." else "Datos móviles desactivados."
                 }
             }
+            "set_nfc" -> runPrivileged(toolName, argsJson, ConsentCategory.NETWORK_POWER, RiskLevel.MEDIUM, actor, modelUsed, confirmed, "Conmutar NFC") {
+                val enabled = args.optBoolean("enabled", true)
+                shizuku.execArgv(arrayOf("svc", "nfc", if (enabled) "enable" else "disable")).map {
+                    if (enabled) "NFC activado." else "NFC desactivado."
+                }
+            }
             "set_low_power" -> runPrivileged(toolName, argsJson, ConsentCategory.NETWORK_POWER, RiskLevel.MEDIUM, actor, modelUsed, confirmed, "Ahorro de energía") {
                 val enabled = args.optBoolean("enabled", true)
                 shizuku.execArgv(arrayOf("settings", "put", "global", "low_power", if (enabled) "1" else "0")).map {
                     if (enabled) "Ahorro de energía activado." else "Ahorro de energía desactivado."
+                }
+            }
+            "set_stay_awake" -> runPrivileged(toolName, argsJson, ConsentCategory.NETWORK_POWER, RiskLevel.LOW, actor, modelUsed, confirmed, "Mantener pantalla encendida") {
+                val enabled = args.optBoolean("enabled", false)
+                shizuku.execArgv(arrayOf("settings", "put", "global", "stay_on_while_plugged_in", if (enabled) "3" else "0")).map {
+                    if (enabled) "Pantalla activa mientras carga." else "Apagado normal al cargar restaurado."
                 }
             }
             "set_airplane_mode" -> runPrivileged(toolName, argsJson, ConsentCategory.NETWORK_POWER, RiskLevel.HIGH, actor, modelUsed, confirmed, "Modo avión") {
@@ -224,6 +285,13 @@ class ToolBus(
                 }
                 shizuku.execArgv(arrayOf("am", "force-stop", pkg)).map { "Aplicación $pkg detenida." }
             }
+            "kill_background_app" -> runPrivileged(toolName, argsJson, ConsentCategory.APPS_PACKAGES, RiskLevel.LOW, actor, modelUsed, confirmed, "Liberar RAM de app") {
+                val pkg = validatePackage(args.optString("package")) ?: return@runPrivileged Result.failure(IllegalArgumentException("Paquete inválido"))
+                if (pkg in protectedPackages || isSensitivePackage(pkg) || pkg == context.packageName) {
+                    return@runPrivileged Result.failure(SecurityException("Paquete protegido"))
+                }
+                shizuku.execArgv(arrayOf("am", "kill", pkg)).map { "Procesos en segundo plano de $pkg liberados." }
+            }
             "set_app_enabled" -> runPrivileged(toolName, argsJson, ConsentCategory.APPS_PACKAGES, RiskLevel.HIGH, actor, modelUsed, confirmed, "Habilitar o deshabilitar app") {
                 val pkg = validatePackage(args.optString("package")) ?: return@runPrivileged Result.failure(IllegalArgumentException("Paquete inválido"))
                 if (pkg in protectedPackages || isSensitivePackage(pkg) || pkg == context.packageName) {
@@ -247,6 +315,25 @@ class ToolBus(
             }
             "get_battery_info" -> runPrivileged(toolName, argsJson, ConsentCategory.DIAGNOSTICS_CAPTURE, RiskLevel.LOW, actor, modelUsed, confirmed, "Diagnóstico de batería") {
                 shizuku.execArgv(arrayOf("dumpsys", "battery")).map { it.take(900) }
+            }
+            "get_system_telemetry" -> runPrivileged(toolName, argsJson, ConsentCategory.DIAGNOSTICS_CAPTURE, RiskLevel.LOW, actor, modelUsed, confirmed, "Telemetría RAM/almacenamiento") {
+                val mem = shizuku.execArgv(arrayOf("cat", "/proc/meminfo")).getOrDefault("").lineSequence()
+                    .filter { it.startsWith("MemTotal:") || it.startsWith("MemAvailable:") }
+                    .joinToString(" | ")
+                val disk = shizuku.execArgv(arrayOf("df", "-h", "/data")).getOrDefault("").lineSequence().lastOrNull().orEmpty()
+                val batTemp = shizuku.execArgv(arrayOf("dumpsys", "battery")).getOrDefault("").lineSequence()
+                    .firstOrNull { it.trim().startsWith("temperature:") }?.trim().orEmpty()
+                Result.success("RAM: ${mem.ifBlank { "n/d" }}\nAlmacenamiento: ${disk.ifBlank { "n/d" }}\nBatería: ${batTemp.ifBlank { "n/d" }}")
+            }
+            "list_running_tasks" -> runPrivileged(toolName, argsJson, ConsentCategory.DIAGNOSTICS_CAPTURE, RiskLevel.LOW, actor, modelUsed, confirmed, "Apps recientes activas") {
+                val raw = shizuku.execArgv(arrayOf("dumpsys", "activity", "recents")).getOrDefault("")
+                val pkgs = Regex("""baseIntent=.*?cmp=([a-zA-Z0-9._]+)/""")
+                    .findAll(raw).map { it.groupValues[1] }
+                    .filter { !isSensitivePackage(it) && it != "com.android.settings" }
+                    .distinct()
+                    .take(12)
+                    .toList()
+                Result.success(if (pkgs.isEmpty()) "Sin apps recientes listables." else "Recientes: ${pkgs.joinToString(", ")}")
             }
             "get_ui_dump" -> runPrivileged(toolName, argsJson, ConsentCategory.DIAGNOSTICS_CAPTURE, RiskLevel.MEDIUM, actor, modelUsed, confirmed, "Inspeccionar pantalla", guardForeground = true) {
                 dumpUiHierarchy()
@@ -288,6 +375,28 @@ class ToolBus(
                     return@runPrivileged Result.failure(IllegalArgumentException("Texto no permitido por validación ASCII"))
                 }
                 shizuku.execArgv(arrayOf("input", "text", raw.replace(" ", "%s"))).map { "Texto enviado." }
+            }
+            "type_text_smart" -> runPrivileged(toolName, argsJson, ConsentCategory.UI_INPUT, RiskLevel.MEDIUM, actor, modelUsed, confirmed, "Escritura rápida humana", guardForeground = true) {
+                val text = args.optString("text")
+                val mode = args.optString("mode", "smart")
+                HumanTypingEngine.typeTextSmart(context, shizuku, text, mode)
+            }
+            "press_nav_key" -> runPrivileged(toolName, argsJson, ConsentCategory.UI_INPUT, RiskLevel.LOW, actor, modelUsed, confirmed, "Tecla de navegación", guardForeground = true) {
+                val action = args.optString("action").trim().lowercase()
+                when (action) {
+                    "home" -> shizuku.execArgv(arrayOf("input", "keyevent", "3")).map { "Inicio pulsado." }
+                    "back" -> shizuku.execArgv(arrayOf("input", "keyevent", "4")).map { "Atrás pulsado." }
+                    "recents" -> shizuku.execArgv(arrayOf("input", "keyevent", "187")).map { "Apps recientes abierto." }
+                    "enter" -> shizuku.execArgv(arrayOf("input", "keyevent", "66")).map { "Enter enviado." }
+                    "backspace" -> shizuku.execArgv(arrayOf("input", "keyevent", "67")).map { "Retroceso enviado." }
+                    "tab" -> shizuku.execArgv(arrayOf("input", "keyevent", "61")).map { "Tab enviado." }
+                    "paste" -> shizuku.execArgv(arrayOf("input", "keyevent", "279")).map { "Pegado enviado." }
+                    "lock" -> shizuku.execArgv(arrayOf("input", "keyevent", "223")).map { "Pantalla bloqueada." }
+                    "wake" -> shizuku.execArgv(arrayOf("input", "keyevent", "224")).map { "Pantalla despertada." }
+                    "notifications" -> shizuku.execArgv(arrayOf("cmd", "statusbar", "expand-notifications")).map { "Notificaciones expandidas." }
+                    "quick_settings" -> shizuku.execArgv(arrayOf("cmd", "statusbar", "expand-settings")).map { "Panel rápido expandido." }
+                    else -> Result.failure(IllegalArgumentException("Acción de tecla desconocida: $action"))
+                }
             }
             "grant_permission" -> runPrivileged(toolName, argsJson, ConsentCategory.APP_PERMISSIONS, RiskLevel.HIGH, actor, modelUsed, confirmed, "Otorgar permiso") {
                 val pkg = validatePackage(args.optString("package")) ?: return@runPrivileged Result.failure(IllegalArgumentException("Paquete inválido"))

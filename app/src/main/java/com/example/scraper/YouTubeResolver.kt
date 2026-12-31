@@ -20,10 +20,6 @@ object YouTubeResolver {
         .followRedirects(true)
         .build()
 
-    private val videoWithTitleRegex = Regex(
-        """"videoRenderer":\{"videoId":"([A-Za-z0-9_-]{11})".*?"title":\{"runs":\[\{"text":"((?:\\.|[^"\\]){1,180})"}""",
-        setOf(RegexOption.DOT_MATCHES_ALL)
-    )
     private val fallbackVideoIdRegex = Regex(""""videoId":"([A-Za-z0-9_-]{11})"""")
 
     suspend fun resolveTopVideo(query: String): YouTubeVideoMatch? = withContext(Dispatchers.IO) {
@@ -45,18 +41,11 @@ object YouTubeResolver {
         runCatching {
             client.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) return@withContext null
-                val html = response.body?.string().orEmpty()
+                val rawBody = response.body ?: return@withContext null
+                val html = rawBody.string()
                 if (html.isBlank()) return@withContext null
 
-                videoWithTitleRegex.findAll(html).firstOrNull()?.let { match ->
-                    val id = match.groupValues[1]
-                    val title = unescapeJsonText(match.groupValues[2]).ifBlank { cleanQuery }
-                    return@withContext YouTubeVideoMatch(
-                        videoId = id,
-                        title = title,
-                        watchUrl = "https://m.youtube.com/watch?v=$id"
-                    )
-                }
+                parseFirstRenderer(html, cleanQuery)?.let { return@withContext it }
 
                 val fallbackId = fallbackVideoIdRegex.find(html)?.groupValues?.getOrNull(1)
                 if (fallbackId != null) {
@@ -69,6 +58,56 @@ object YouTubeResolver {
                 null
             }
         }.getOrNull()
+    }
+
+    private fun parseFirstRenderer(html: String, fallbackTitle: String): YouTubeVideoMatch? {
+        var searchFrom = 0
+        val marker = "\"videoRenderer\":{\"videoId\":\""
+        var attempts = 0
+        while (attempts < 12) {
+            attempts++
+            val start = html.indexOf(marker, searchFrom)
+            if (start < 0) return null
+            val idStart = start + marker.length
+            val idEnd = html.indexOf('"', idStart)
+            if (idEnd < 0 || idEnd - idStart !in 8..15) {
+                searchFrom = idStart
+                continue
+            }
+            val videoId = html.substring(idStart, idEnd)
+            val windowEnd = (start + 2400).coerceAtMost(html.length)
+            val slice = html.substring(start, windowEnd)
+            val titleMarker = "\"title\":{\"runs\":[{\"text\":\""
+            val tIdx = slice.indexOf(titleMarker)
+            val title = if (tIdx >= 0) {
+                val tStart = tIdx + titleMarker.length
+                val tEnd = findJsonStringEnd(slice, tStart)
+                if (tEnd > tStart) unescapeJsonText(slice.substring(tStart, tEnd)) else fallbackTitle
+            } else {
+                fallbackTitle
+            }
+            return YouTubeVideoMatch(
+                videoId = videoId,
+                title = title.ifBlank { fallbackTitle }.take(120),
+                watchUrl = "https://m.youtube.com/watch?v=$videoId"
+            )
+        }
+        return null
+    }
+
+    private fun findJsonStringEnd(s: String, start: Int): Int {
+        var i = start
+        val limit = (start + 240).coerceAtMost(s.length)
+        while (i < limit) {
+            val ch = s[i]
+            if (ch == '\\') {
+                i += 2
+                continue
+            }
+            if (ch == '"') return i
+            i++
+        }
+        return -1
     }
 
     private fun unescapeJsonText(raw: String): String {

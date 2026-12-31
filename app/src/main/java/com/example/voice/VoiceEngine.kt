@@ -37,6 +37,8 @@ class VoiceEngine(private val context: Context) {
     @Volatile private var preferredVoiceName = ""
     @Volatile private var speechRate = 1.04f
     @Volatile private var speechPitch = 1.0f
+    @Volatile private var moodRateOffset = 0f
+    @Volatile private var moodPitchOffset = 0f
     @Volatile private var preferOfflineStt = false
 
     private val sessionSeq = AtomicInteger(0)
@@ -65,37 +67,39 @@ class VoiceEngine(private val context: Context) {
 
     init {
         mainHandler.post {
-            textToSpeech = TextToSpeech(context.applicationContext) { status ->
-                ttsReady = status == TextToSpeech.SUCCESS
-                if (ttsReady) {
-                    val latam = Locale.forLanguageTag("es-419")
-                    val setRes = textToSpeech?.setLanguage(latam)
-                    if (setRes == TextToSpeech.LANG_MISSING_DATA || setRes == TextToSpeech.LANG_NOT_SUPPORTED) {
-                        textToSpeech?.setLanguage(Locale.forLanguageTag("es-ES"))
-                    }
-                    refreshVoices()
-                    applyCurrentTtsSettings()
-                    textToSpeech?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                        override fun onStart(utteranceId: String?) {
-                            val id = utteranceId ?: return
-                            if (!id.startsWith("cap_${activeSessionId}_")) return
-                            val segment = utteranceTextMap[id].orEmpty()
-                            _isSpeaking.value = true
-                            if (segment.isNotBlank()) {
-                                _activeSpokenSegment.value = segment
+            runCatching {
+                textToSpeech = TextToSpeech(context.applicationContext) { status ->
+                    ttsReady = status == TextToSpeech.SUCCESS
+                    if (ttsReady) {
+                        val latam = Locale.forLanguageTag("es-419")
+                        val setRes = runCatching { textToSpeech?.setLanguage(latam) }.getOrDefault(TextToSpeech.LANG_NOT_SUPPORTED)
+                        if (setRes == TextToSpeech.LANG_MISSING_DATA || setRes == TextToSpeech.LANG_NOT_SUPPORTED) {
+                            runCatching { textToSpeech?.setLanguage(Locale.forLanguageTag("es-ES")) }
+                        }
+                        refreshVoices()
+                        applyCurrentTtsSettings()
+                        textToSpeech?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                            override fun onStart(utteranceId: String?) {
+                                val id = utteranceId ?: return
+                                if (!id.startsWith("cap_${activeSessionId}_")) return
+                                val segment = utteranceTextMap[id].orEmpty()
+                                _isSpeaking.value = true
+                                if (segment.isNotBlank()) {
+                                    _activeSpokenSegment.value = segment
+                                }
+                                startSpeakingEnvelope()
                             }
-                            startSpeakingEnvelope()
-                        }
 
-                        override fun onDone(utteranceId: String?) {
-                            handleUtteranceEnd(utteranceId)
-                        }
+                            override fun onDone(utteranceId: String?) {
+                                handleUtteranceEnd(utteranceId)
+                            }
 
-                        @Deprecated("Deprecated in Java")
-                        override fun onError(utteranceId: String?) {
-                            handleUtteranceEnd(utteranceId)
-                        }
-                    })
+                            @Deprecated("Deprecated in Java")
+                            override fun onError(utteranceId: String?) {
+                                handleUtteranceEnd(utteranceId)
+                            }
+                        })
+                    }
                 }
             }
         }
@@ -109,8 +113,14 @@ class VoiceEngine(private val context: Context) {
         mainHandler.post { applyCurrentTtsSettings() }
     }
 
+    fun setMoodOffsets(rateOffset: Float, pitchOffset: Float) {
+        moodRateOffset = rateOffset.coerceIn(-0.18f, 0.18f)
+        moodPitchOffset = pitchOffset.coerceIn(-0.12f, 0.12f)
+        mainHandler.post { applyCurrentTtsSettings() }
+    }
+
     fun refreshVoices() {
-        val voices = textToSpeech?.voices ?: return
+        val voices = runCatching { textToSpeech?.voices }.getOrNull() ?: return
         val spanish = voices.filter { it.locale.language.equals("es", ignoreCase = true) }
         val chosen = if (spanish.isNotEmpty()) spanish else voices.toList()
         _availableVoices.value = chosen
@@ -129,11 +139,13 @@ class VoiceEngine(private val context: Context) {
 
     private fun applyCurrentTtsSettings() {
         val tts = textToSpeech ?: return
-        tts.setSpeechRate(speechRate)
-        tts.setPitch(speechPitch)
+        runCatching { tts.setSpeechRate((speechRate + moodRateOffset).coerceIn(0.65f, 1.65f)) }
+        runCatching { tts.setPitch((speechPitch + moodPitchOffset).coerceIn(0.7f, 1.35f)) }
         if (preferredVoiceName.isNotBlank()) {
-            tts.voices?.firstOrNull { it.name == preferredVoiceName }?.let { v ->
-                tts.voice = v
+            runCatching {
+                tts.voices?.firstOrNull { it.name == preferredVoiceName }?.let { v ->
+                    tts.voice = v
+                }
             }
         }
     }
@@ -224,7 +236,12 @@ class VoiceEngine(private val context: Context) {
                 putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, preferOfflineStt)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
             }
-            recognizer.startListening(intent)
+            runCatching { recognizer.startListening(intent) }.onFailure { err ->
+                _isListening.value = false
+                _amplitude.value = 0f
+                destroyRecognizer()
+                onSpeechError?.invoke(err.message ?: "No se pudo iniciar el micrófono.")
+            }
         }
     }
 
@@ -257,7 +274,7 @@ class VoiceEngine(private val context: Context) {
                 val uttId = "cap_${sessionId}_$idx"
                 utteranceTextMap[uttId] = segment
                 val mode = if (idx == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
-                textToSpeech?.speak(segment, mode, null, uttId)
+                runCatching { textToSpeech?.speak(segment, mode, null, uttId) }
             }
         }
     }
@@ -275,7 +292,7 @@ class VoiceEngine(private val context: Context) {
         utteranceTextMap[uttId] = clean
         mainHandler.post {
             _activeSpokenSegment.value = clean
-            textToSpeech?.speak(clean, TextToSpeech.QUEUE_FLUSH, null, uttId)
+            runCatching { textToSpeech?.speak(clean, TextToSpeech.QUEUE_FLUSH, null, uttId) }
         }
     }
 

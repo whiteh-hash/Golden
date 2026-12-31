@@ -37,7 +37,19 @@ object ToolSchemas {
         )
         if (!shizukuConnected) return names
         if (ConsentCategory.SYSTEM_SETTINGS.id in consentedCategories) {
-            names.addAll(listOf("set_brightness", "set_dnd", "get_system_setting", "set_system_setting"))
+            names.addAll(
+                listOf(
+                    "set_brightness",
+                    "set_dnd",
+                    "get_system_setting",
+                    "set_system_setting",
+                    "toggle_dark_mode",
+                    "set_animation_speed",
+                    "set_screen_timeout",
+                    "set_auto_rotate",
+                    "set_font_scale"
+                )
+            )
         }
         if (ConsentCategory.NETWORK_POWER.id in consentedCategories) {
             names.addAll(
@@ -45,7 +57,9 @@ object ToolSchemas {
                     "toggle_wifi",
                     "toggle_bluetooth",
                     "set_mobile_data",
+                    "set_nfc",
                     "set_low_power",
+                    "set_stay_awake",
                     "set_airplane_mode",
                     "battery_whitelist",
                     "set_standby_bucket"
@@ -53,13 +67,13 @@ object ToolSchemas {
             )
         }
         if (ConsentCategory.APPS_PACKAGES.id in consentedCategories) {
-            names.addAll(listOf("launch_app", "stop_app", "set_app_enabled", "get_app_info"))
+            names.addAll(listOf("launch_app", "stop_app", "kill_background_app", "set_app_enabled", "get_app_info"))
         }
         if (ConsentCategory.DIAGNOSTICS_CAPTURE.id in consentedCategories) {
-            names.addAll(listOf("get_foreground_app", "get_battery_info", "get_ui_dump", "capture_screen_meta"))
+            names.addAll(listOf("get_foreground_app", "get_battery_info", "get_system_telemetry", "list_running_tasks", "get_ui_dump", "capture_screen_meta"))
         }
         if (ConsentCategory.UI_INPUT.id in consentedCategories) {
-            names.addAll(listOf("input_tap", "input_swipe", "input_keyevent", "input_text"))
+            names.addAll(listOf("input_tap", "input_swipe", "input_keyevent", "input_text", "type_text_smart", "press_nav_key"))
         }
         if (ConsentCategory.APP_PERMISSIONS.id in consentedCategories) {
             names.addAll(listOf("grant_permission", "revoke_permission", "set_appops", "get_app_permissions"))
@@ -332,6 +346,46 @@ object ToolSchemas {
                     required = listOf("namespace", "key", "value")
                 )
             )
+            array.put(
+                toolSchema(
+                    name = "toggle_dark_mode",
+                    description = "Activa modo oscuro, modo claro o automático vía Shizuku.",
+                    properties = JSONObject().put("mode", propString("yes, no o auto")),
+                    required = listOf("mode")
+                )
+            )
+            array.put(
+                toolSchema(
+                    name = "set_animation_speed",
+                    description = "Acelera o restaura la velocidad de animaciones del sistema vía Shizuku (0.0 turbo, 0.5 rápido, 1.0 normal).",
+                    properties = JSONObject().put("scale", propString("0.0, 0.5, 1.0 o 1.5")),
+                    required = listOf("scale")
+                )
+            )
+            array.put(
+                toolSchema(
+                    name = "set_screen_timeout",
+                    description = "Cambia el tiempo de apagado automático de pantalla en segundos vía Shizuku.",
+                    properties = JSONObject().put("seconds", propInt("Entre 15 y 1800 segundos")),
+                    required = listOf("seconds")
+                )
+            )
+            array.put(
+                toolSchema(
+                    name = "set_auto_rotate",
+                    description = "Activa o desactiva la rotación automática de pantalla vía Shizuku.",
+                    properties = JSONObject().put("enabled", propBool("true para activar, false para bloquear")),
+                    required = listOf("enabled")
+                )
+            )
+            array.put(
+                toolSchema(
+                    name = "set_font_scale",
+                    description = "Ajusta la escala tipográfica del sistema entre 0.85 y 1.45 vía Shizuku.",
+                    properties = JSONObject().put("scale", propString("Número entre 0.85 y 1.45")),
+                    required = listOf("scale")
+                )
+            )
         }
         if (ConsentCategory.NETWORK_POWER.id in consentedCategories) {
             array.put(
@@ -360,9 +414,25 @@ object ToolSchemas {
             )
             array.put(
                 toolSchema(
+                    name = "set_nfc",
+                    description = "Activa o desactiva NFC vía Shizuku (requiere confirmación).",
+                    properties = JSONObject().put("enabled", propBool("true para activar, false para desactivar")),
+                    required = listOf("enabled")
+                )
+            )
+            array.put(
+                toolSchema(
                     name = "set_low_power",
                     description = "Activa o desactiva el modo ahorro de energía vía Shizuku (requiere confirmación).",
                     properties = JSONObject().put("enabled", propBool("true para activar, false para desactivar")),
+                    required = listOf("enabled")
+                )
+            )
+            array.put(
+                toolSchema(
+                    name = "set_stay_awake",
+                    description = "Mantiene la pantalla encendida mientras carga vía Shizuku.",
+                    properties = JSONObject().put("enabled", propBool("true para activar, false para normal")),
                     required = listOf("enabled")
                 )
             )
@@ -412,6 +482,14 @@ object ToolSchemas {
             )
             array.put(
                 toolSchema(
+                    name = "kill_background_app",
+                    description = "Libera procesos en segundo plano de una app no protegida (am kill) vía Shizuku.",
+                    properties = JSONObject().put("package", propString("Nombre exacto de paquete")),
+                    required = listOf("package")
+                )
+            )
+            array.put(
+                toolSchema(
                     name = "set_app_enabled",
                     description = "Habilita o deshabilita una app de usuario vía Shizuku (requiere confirmación biométrica).",
                     properties = JSONObject()
@@ -442,6 +520,22 @@ object ToolSchemas {
                 toolSchema(
                     name = "get_battery_info",
                     description = "Consulta nivel, temperatura, voltaje, carga y salud de batería mediante dumpsys battery vía Shizuku.",
+                    properties = JSONObject(),
+                    required = emptyList()
+                )
+            )
+            array.put(
+                toolSchema(
+                    name = "get_system_telemetry",
+                    description = "Obtiene memoria RAM libre/total, espacio en almacenamiento /data y estado térmico vía Shizuku.",
+                    properties = JSONObject(),
+                    required = emptyList()
+                )
+            )
+            array.put(
+                toolSchema(
+                    name = "list_running_tasks",
+                    description = "Lista las aplicaciones recientes no sensibles activas vía Shizuku.",
                     properties = JSONObject(),
                     required = emptyList()
                 )
@@ -501,6 +595,24 @@ object ToolSchemas {
                     description = "Escribe texto ASCII simple en el campo enfocado vía Shizuku (requiere confirmación biométrica).",
                     properties = JSONObject().put("text", propString("Texto ASCII de máximo 120 caracteres")),
                     required = listOf("text")
+                )
+            )
+            array.put(
+                toolSchema(
+                    name = "type_text_smart",
+                    description = "Escribe rápido como humano en el campo enfocado preservando acentos y ñ (smart=portapapeles+pegar instantáneo, human_keys=ráfagas ASCII).",
+                    properties = JSONObject()
+                        .put("text", propString("Texto completo a escribir"))
+                        .put("mode", propString("smart o human_keys")),
+                    required = listOf("text")
+                )
+            )
+            array.put(
+                toolSchema(
+                    name = "press_nav_key",
+                    description = "Ejecuta una tecla o acción rápida del sistema vía Shizuku (home, back, recents, enter, backspace, tab, paste, lock, wake, notifications, quick_settings).",
+                    properties = JSONObject().put("action", propString("home, back, recents, enter, backspace, tab, paste, lock, wake, notifications o quick_settings")),
+                    required = listOf("action")
                 )
             )
         }

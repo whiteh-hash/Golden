@@ -1,6 +1,7 @@
 package com.example.system
 
 import android.content.Context
+import android.media.AudioAttributes
 import android.media.AudioManager
 import android.media.MediaPlayer
 import android.net.Uri
@@ -45,10 +46,20 @@ class MediaControlEngine(private val context: Context) {
         stopLocalAudio()
         return runCatching {
             val mp = MediaPlayer().apply {
+                setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                        .build()
+                )
                 setDataSource(context, uri)
-                prepareAsync()
-                setOnPreparedListener { it.start() }
+                setOnPreparedListener { runCatching { it.start() } }
                 setOnCompletionListener { stopLocalAudio() }
+                setOnErrorListener { _, _, _ ->
+                    stopLocalAudio()
+                    true
+                }
+                prepareAsync()
             }
             mediaPlayer = mp
             "Reproduciendo audio seleccionado, jefe."
@@ -56,11 +67,11 @@ class MediaControlEngine(private val context: Context) {
     }
 
     fun stopLocalAudio() {
-        runCatching {
-            mediaPlayer?.stop()
-            mediaPlayer?.release()
-        }
+        val current = mediaPlayer
         mediaPlayer = null
+        runCatching { current?.stop() }
+        runCatching { current?.reset() }
+        runCatching { current?.release() }
     }
 
     suspend fun fetchPodcastRss(feedUrl: String, limit: Int = 8): Result<List<PodcastEpisode>> = withContext(Dispatchers.IO) {

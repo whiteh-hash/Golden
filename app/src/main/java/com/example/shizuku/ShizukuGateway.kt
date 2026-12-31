@@ -258,25 +258,48 @@ class ShizukuGateway(private val context: Context) {
             val outBuilder = StringBuilder()
             val errBuilder = StringBuilder()
             val outThread = Thread {
-                ParcelFileDescriptor.AutoCloseInputStream(remoteProcess.inputStream).use { stream ->
-                    BufferedReader(InputStreamReader(stream)).useLines { lines ->
-                        lines.take(400).forEach { outBuilder.appendLine(it) }
+                runCatching {
+                    ParcelFileDescriptor.AutoCloseInputStream(remoteProcess.inputStream).use { stream ->
+                        BufferedReader(InputStreamReader(stream)).useLines { lines ->
+                            lines.take(400).forEach { outBuilder.appendLine(it) }
+                        }
                     }
                 }
             }
             val errThread = Thread {
-                ParcelFileDescriptor.AutoCloseInputStream(remoteProcess.errorStream).use { stream ->
-                    BufferedReader(InputStreamReader(stream)).useLines { lines ->
-                        lines.take(200).forEach { errBuilder.appendLine(it) }
+                runCatching {
+                    ParcelFileDescriptor.AutoCloseInputStream(remoteProcess.errorStream).use { stream ->
+                        BufferedReader(InputStreamReader(stream)).useLines { lines ->
+                            lines.take(200).forEach { errBuilder.appendLine(it) }
+                        }
                     }
                 }
             }
             outThread.start()
             errThread.start()
-            val exitCode = remoteProcess.waitFor()
-            outThread.join(2500L)
-            errThread.join(2500L)
-            remoteProcess.destroy()
+            var exitCode = -1
+            var waitError: Throwable? = null
+            val waitThread = Thread {
+                try {
+                    exitCode = remoteProcess.waitFor()
+                } catch (t: Throwable) {
+                    waitError = t
+                }
+            }.apply {
+                isDaemon = true
+                start()
+            }
+            waitThread.join(8_000L)
+            if (waitThread.isAlive) {
+                runCatching { remoteProcess.destroy() }
+                outThread.join(400L)
+                errThread.join(400L)
+                throw IllegalStateException("El comando Shizuku excedió 8 segundos")
+            }
+            waitError?.let { throw it }
+            outThread.join(1500L)
+            errThread.join(1500L)
+            runCatching { remoteProcess.destroy() }
             if (exitCode == 0) {
                 outBuilder.toString().trim().ifEmpty { "OK" }
             } else {

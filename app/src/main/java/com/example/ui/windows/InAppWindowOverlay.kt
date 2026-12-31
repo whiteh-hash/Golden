@@ -2,9 +2,13 @@ package com.example.ui.windows
 
 import android.annotation.SuppressLint
 import android.content.Intent
+import android.graphics.Outline
 import android.net.Uri
+import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewOutlineProvider
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -12,6 +16,7 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
+import android.widget.TextView
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -20,6 +25,7 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -64,16 +70,20 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -93,6 +103,7 @@ import com.example.ui.theme.ObsidianOutline
 import com.example.ui.theme.ObsidianSurface
 import com.example.ui.theme.TitaniumPrimary
 import com.example.ui.theme.TitaniumSecondary
+import kotlinx.coroutines.delay
 import java.io.ByteArrayInputStream
 import kotlin.math.roundToInt
 
@@ -101,13 +112,126 @@ private val blockedAdHosts = setOf(
     "googlesyndication.com",
     "googleadservices.com",
     "adservice.google.com",
-    "pagead2.googlesyndication.com",
     "adnxs.com",
     "taboola.com",
     "outbrain.com",
     "scorecardresearch.com",
     "moatads.com"
 )
+
+private val responsiveFitJs = """
+    (function() {
+        try {
+            var meta = document.querySelector('meta[name="viewport"]');
+            var content = 'width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no';
+            if (!meta) {
+                meta = document.createElement('meta');
+                meta.name = 'viewport';
+                if (document.head) document.head.appendChild(meta);
+            }
+            if (meta) meta.setAttribute('content', content);
+
+            if (!document.getElementById('capitain-fit-style')) {
+                var st = document.createElement('style');
+                st.id = 'capitain-fit-style';
+                st.innerHTML = [
+                    'html, body { max-width: 100vw !important; width: 100% !important; overflow-x: hidden !important; margin: 0 !important; background: #080C13 !important; box-sizing: border-box !important; }',
+                    '*, *::before, *::after { box-sizing: border-box !important; max-width: 100vw; }',
+                    'video, .html5-video-player, .html5-video-container, #player-container-id, #movie_player, ytm-player-microformat-renderer, iframe { max-width: 100% !important; width: 100% !important; left: 0 !important; right: 0 !important; }',
+                    'video { object-fit: contain !important; background: #000 !important; }',
+                    'ytm-pivot-bar-renderer, .open-app-button, ytm-mealbar-promo-renderer, .mobile-topbar-banner { display: none !important; }'
+                ].join(' ');
+                if (document.head) document.head.appendChild(st);
+            }
+
+            if (!window.__capPatchedOpen) {
+                window.__capPatchedOpen = true;
+                window.open = function(u) {
+                    if (u && typeof u === 'string') {
+                        if (u.indexOf('https://') === 0 || u.indexOf('/') === 0) {
+                            window.location.href = u;
+                        }
+                    }
+                    return null;
+                };
+            }
+            window.dispatchEvent(new Event('resize'));
+        } catch (e) {}
+    })();
+""".trimIndent()
+
+private fun buildAutoPlayJs(url: String): String? {
+    val lower = url.lowercase()
+    return when {
+        lower.contains("youtube.com/results") -> """
+            (function() {
+                try {
+                    if (window.__capPlayTimer) clearInterval(window.__capPlayTimer);
+                    var tries = 0;
+                    window.__capPlayTimer = setInterval(function() {
+                        try {
+                            tries++;
+                            var link = document.querySelector('a[href*="/watch?v="]');
+                            if (link) {
+                                clearInterval(window.__capPlayTimer);
+                                link.click();
+                            }
+                            if (tries > 14) clearInterval(window.__capPlayTimer);
+                        } catch (e) { clearInterval(window.__capPlayTimer); }
+                    }, 450);
+                } catch (e) {}
+            })();
+        """.trimIndent()
+        lower.contains("youtube.com/watch") || lower.contains("youtube.com/embed") || lower.contains("youtube.com/shorts") -> """
+            (function() {
+                try {
+                    if (window.__capPlayTimer) clearInterval(window.__capPlayTimer);
+                    var tries = 0;
+                    window.__capPlayTimer = setInterval(function() {
+                        try {
+                            tries++;
+                            var v = document.querySelector('video');
+                            if (v) {
+                                v.muted = false;
+                                var p = v.play();
+                                if (p && p.catch) { p.catch(function(){}); }
+                                var btn = document.querySelector('.ytp-large-play-button, button[aria-label*="Play"], button[aria-label*="Reproducir"]');
+                                if (btn && v.paused) { btn.click(); }
+                                if (!v.paused && tries >= 3) clearInterval(window.__capPlayTimer);
+                            }
+                            if (tries > 18) clearInterval(window.__capPlayTimer);
+                        } catch (e) { clearInterval(window.__capPlayTimer); }
+                    }, 520);
+                } catch (e) {}
+            })();
+        """.trimIndent()
+        else -> null
+    }
+}
+
+private class ClippedWebHost(
+    context: android.content.Context,
+    private val cornerRadiusPx: Float
+) : FrameLayout(context) {
+    init {
+        clipChildren = true
+        clipToPadding = true
+        clipToOutline = true
+        outlineProvider = object : ViewOutlineProvider() {
+            override fun getOutline(view: View, outline: Outline) {
+                if (view.width > 0 && view.height > 0) {
+                    val topOffset = (-cornerRadiusPx).roundToInt()
+                    outline.setRoundRect(0, topOffset, view.width, view.height, cornerRadiusPx)
+                }
+            }
+        }
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        invalidateOutline()
+    }
+}
 
 @Composable
 fun InAppWindowOverlay(
@@ -126,11 +250,14 @@ fun InAppWindowOverlay(
     if (windows.isEmpty()) return
 
     val context = LocalContext.current
+    val latestAdBlock by rememberUpdatedState(adBlockEnabled)
     val webViews = remember { mutableStateMapOf<String, WebView>() }
+    val crashedIds = remember { mutableStateMapOf<String, Boolean>() }
     val loadedSeq = remember { mutableStateMapOf<String, Int>() }
     val autoPlayFlags = remember { mutableStateMapOf<String, Boolean>() }
     val pageProgress = remember { mutableStateMapOf<String, Int>() }
     val pageTitles = remember { mutableStateMapOf<String, String>() }
+    val recreateNonce = remember { mutableStateMapOf<String, Int>() }
     var customFullscreenView by remember { mutableStateOf<View?>(null) }
     var customFullscreenCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
     val activeIds = windows.map { it.id }.toSet()
@@ -138,26 +265,34 @@ fun InAppWindowOverlay(
     DisposableEffect(activeIds) {
         val removed = webViews.keys.filter { it !in activeIds }
         removed.forEach { id ->
-            webViews.remove(id)?.apply {
-                stopLoading()
-                (parent as? ViewGroup)?.removeView(this)
-                destroy()
+            runCatching {
+                webViews.remove(id)?.apply {
+                    stopLoading()
+                    onPause()
+                    (parent as? ViewGroup)?.removeView(this)
+                    destroy()
+                }
             }
+            crashedIds.remove(id)
             pageProgress.remove(id)
             pageTitles.remove(id)
             loadedSeq.remove(id)
             autoPlayFlags.remove(id)
+            recreateNonce.remove(id)
         }
         onDispose { }
     }
 
     DisposableEffect(Unit) {
         onDispose {
-            customFullscreenCallback?.onCustomViewHidden()
+            runCatching { customFullscreenCallback?.onCustomViewHidden() }
             webViews.values.forEach { wv ->
-                wv.stopLoading()
-                (wv.parent as? ViewGroup)?.removeView(wv)
-                wv.destroy()
+                runCatching {
+                    wv.stopLoading()
+                    wv.onPause()
+                    (wv.parent as? ViewGroup)?.removeView(wv)
+                    wv.destroy()
+                }
             }
             webViews.clear()
         }
@@ -172,12 +307,11 @@ fun InAppWindowOverlay(
         visibleWindows.forEach { win ->
             key(win.id) {
                 autoPlayFlags[win.id] = win.autoPlay
-                val webView = webViews.getOrPut(win.id) {
-                    loadedSeq[win.id] = win.loadSeq
-                    createConfiguredWebView(
+                val nonce = recreateNonce[win.id] ?: 0
+                val webView = remember(win.id, nonce) {
+                    webViews[win.id]?.takeIf { crashedIds[win.id] != true } ?: createConfiguredWebView(
                         context = context,
-                        initialUrl = win.url,
-                        adBlockEnabled = { adBlockEnabled },
+                        adBlockEnabled = { latestAdBlock },
                         shouldAutoPlay = { autoPlayFlags[win.id] == true },
                         onProgress = { progress -> pageProgress[win.id] = progress },
                         onTitle = { title -> if (title.isNotBlank()) pageTitles[win.id] = title },
@@ -187,28 +321,51 @@ fun InAppWindowOverlay(
                         },
                         onHideCustomView = {
                             customFullscreenView = null
-                            customFullscreenCallback?.onCustomViewHidden()
+                            runCatching { customFullscreenCallback?.onCustomViewHidden() }
                             customFullscreenCallback = null
+                        },
+                        onRenderCrash = {
+                            crashedIds[win.id] = true
+                            webViews.remove(win.id)?.let { dead ->
+                                runCatching {
+                                    (dead.parent as? ViewGroup)?.removeView(dead)
+                                    dead.destroy()
+                                }
+                            }
                         }
-                    )
+                    )?.also { created ->
+                        crashedIds[win.id] = false
+                        webViews[win.id] = created
+                    }
                 }
-                if (loadedSeq[win.id] != win.loadSeq) {
-                    loadedSeq[win.id] = win.loadSeq
-                    pageTitles[win.id] = win.title
-                    webView.loadUrl(win.url)
+
+                LaunchedEffect(win.id, win.loadSeq, win.url, webView) {
+                    if (webView != null && loadedSeq[win.id] != win.loadSeq) {
+                        loadedSeq[win.id] = win.loadSeq
+                        pageTitles[win.id] = win.title
+                        runCatching { webView.loadUrl(win.url) }
+                    }
                 }
+
                 val isTop = win.id == visibleWindows.lastOrNull()?.id
                 val progress = pageProgress[win.id] ?: 100
                 val displayTitle = pageTitles[win.id]?.takeIf { it.isNotBlank() } ?: win.title
+                val hasCrashed = crashedIds[win.id] == true || webView == null
 
                 FloatingDesktopWindow(
                     window = win,
                     displayTitle = displayTitle,
                     progress = progress,
                     isTop = isTop,
+                    hasError = hasCrashed,
                     containerWidthDp = containerWidthDp,
                     containerHeightDp = containerHeightDp,
                     webView = webView,
+                    onReloadCrashed = {
+                        crashedIds[win.id] = false
+                        loadedSeq[win.id] = -1
+                        recreateNonce[win.id] = (recreateNonce[win.id] ?: 0) + 1
+                    },
                     onFocus = { onBringToFront(win.id) },
                     onMove = { nx, ny -> onMoveWindow(win.id, nx, ny) },
                     onResize = { nw, nh -> onResizeWindow(win.id, nw, nh) },
@@ -216,15 +373,15 @@ fun InAppWindowOverlay(
                     onMaximize = { onToggleMaximize(win.id) },
                     onClose = { onCloseWindow(win.id) },
                     onBookmark = {
-                        val currentUrl = webView.url ?: win.url
+                        val currentUrl = runCatching { webView?.url }.getOrNull() ?: win.url
                         onSaveBookmark(displayTitle, currentUrl, if (win.kind == InAppWindowKind.YOUTUBE) "youtube" else "web")
                     },
                     onAddQueue = {
-                        val currentUrl = webView.url ?: win.url
+                        val currentUrl = runCatching { webView?.url }.getOrNull() ?: win.url
                         onAddToQueue(displayTitle, currentUrl)
                     },
                     onOpenExternal = {
-                        val currentUrl = webView.url ?: win.url
+                        val currentUrl = runCatching { webView?.url }.getOrNull() ?: win.url
                         runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(currentUrl))) }
                     }
                 )
@@ -283,6 +440,8 @@ fun InAppWindowOverlay(
                 AndroidView(
                     factory = { ctx ->
                         FrameLayout(ctx).apply {
+                            clipChildren = true
+                            clipToPadding = true
                             (fsView.parent as? ViewGroup)?.removeView(fsView)
                             addView(
                                 fsView,
@@ -298,13 +457,13 @@ fun InAppWindowOverlay(
                 IconButton(
                     onClick = {
                         customFullscreenView = null
-                        customFullscreenCallback?.onCustomViewHidden()
+                        runCatching { customFullscreenCallback?.onCustomViewHidden() }
                         customFullscreenCallback = null
                     },
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .padding(16.dp)
-                        .background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(50))
+                        .background(Color.Black.copy(alpha = 0.65f), RoundedCornerShape(50))
                 ) {
                     Icon(Icons.Outlined.Close, contentDescription = "Salir pantalla completa", tint = Color.White)
                 }
@@ -319,9 +478,11 @@ private fun FloatingDesktopWindow(
     displayTitle: String,
     progress: Int,
     isTop: Boolean,
+    hasError: Boolean,
     containerWidthDp: Float,
     containerHeightDp: Float,
-    webView: WebView,
+    webView: WebView?,
+    onReloadCrashed: () -> Unit,
     onFocus: () -> Unit,
     onMove: (Float, Float) -> Unit,
     onResize: (Float, Float) -> Unit,
@@ -339,46 +500,62 @@ private fun FloatingDesktopWindow(
     var liveH by remember(window.id, window.heightDp) { mutableFloatStateOf(window.heightDp) }
     var showAddressBar by remember(window.id) { mutableStateOf(false) }
     var addressDraft by remember(window.id, window.url) { mutableStateOf(window.url) }
+    var resizeTrigger by remember(window.id) { mutableIntStateOf(0) }
 
     val minW = 240f
     val minH = 190f
-    val maxW = (containerWidthDp - 12f).coerceAtLeast(minW)
-    val maxH = (containerHeightDp - 78f).coerceAtLeast(minH)
+    val maxW = (containerWidthDp - 16f).coerceAtLeast(minW)
+    val maxH = (containerHeightDp - 84f).coerceAtLeast(minH)
 
-    val effW = if (window.isMaximized) containerWidthDp - 12f else liveW.coerceIn(minW, maxW)
-    val effH = if (window.isMaximized) containerHeightDp - 86f else liveH.coerceIn(minH, maxH)
-    val effX = if (window.isMaximized) 6f else liveX.coerceIn(4f, (containerWidthDp - effW - 4f).coerceAtLeast(4f))
-    val effY = if (window.isMaximized) 12f else liveY.coerceIn(8f, (containerHeightDp - effH - 64f).coerceAtLeast(8f))
+    val effW = if (window.isMaximized) (containerWidthDp - 16f).coerceAtLeast(minW) else liveW.coerceIn(minW, maxW)
+    val effH = if (window.isMaximized) (containerHeightDp - 92f).coerceAtLeast(minH) else liveH.coerceIn(minH, maxH)
+    val effX = if (window.isMaximized) 8f else liveX.coerceIn(6f, (containerWidthDp - effW - 6f).coerceAtLeast(6f))
+    val effY = if (window.isMaximized) 12f else liveY.coerceIn(8f, (containerHeightDp - effH - 68f).coerceAtLeast(8f))
 
     val xPx = with(density) { effX.dp.toPx() }
     val yPx = with(density) { effY.dp.toPx() }
+    val cornerDp = if (window.isMaximized) 16.dp else 18.dp
+    val cornerPx = with(density) { cornerDp.toPx() }
+    val windowShape = RoundedCornerShape(cornerDp)
+    val borderColor = if (isTop) CyanPresence.copy(alpha = 0.92f) else ObsidianOutline
+    val borderWidth = if (isTop) 1.8.dp else 1.2.dp
+
+    LaunchedEffect(effW.roundToInt(), effH.roundToInt(), resizeTrigger, webView) {
+        val wv = webView ?: return@LaunchedEffect
+        delay(80L)
+        runCatching {
+            wv.settings.textZoom = if (effW < 305f) 88 else 96
+            wv.requestLayout()
+            wv.evaluateJavascript(responsiveFitJs, null)
+        }
+    }
 
     AnimatedVisibility(
         visible = true,
         enter = fadeIn(tween(180)) + scaleIn(initialScale = 0.92f),
         exit = fadeOut(tween(140)) + scaleOut(targetScale = 0.92f)
     ) {
-        Surface(
-            shape = RoundedCornerShape(if (window.isMaximized) 16.dp else 18.dp),
-            color = ObsidianSurface,
-            border = BorderStroke(
-                width = if (isTop) 1.5.dp else 1.dp,
-                color = if (isTop) CyanPresence.copy(alpha = 0.85f) else ObsidianOutline
-            ),
+        Box(
             modifier = Modifier
                 .offset { IntOffset(xPx.roundToInt(), yPx.roundToInt()) }
                 .width(effW.dp)
                 .height(effH.dp)
-                .shadow(if (isTop) 20.dp else 8.dp, RoundedCornerShape(18.dp))
+                .shadow(if (isTop) 22.dp else 10.dp, windowShape)
+                .clip(windowShape)
+                .background(ObsidianSurface)
                 .clickable(interactionSource = null, indication = null) { onFocus() }
                 .testTag("floating_window_${window.id}")
         ) {
-            Column(modifier = Modifier.fillMaxSize()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(windowShape)
+            ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(48.dp)
-                        .background(if (isTop) CyanDeepContainer.copy(alpha = 0.88f) else ObsidianElevated)
+                        .background(if (isTop) CyanDeepContainer.copy(alpha = 0.92f) else ObsidianElevated)
                         .pointerInput(window.id, window.isMaximized, containerWidthDp, containerHeightDp) {
                             if (window.isMaximized) return@pointerInput
                             detectDragGestures(
@@ -388,12 +565,12 @@ private fun FloatingDesktopWindow(
                                     change.consume()
                                     val dxDp = dragAmount.x / density.density
                                     val dyDp = dragAmount.y / density.density
-                                    liveX = (liveX + dxDp).coerceIn(4f, (containerWidthDp - effW - 4f).coerceAtLeast(4f))
-                                    liveY = (liveY + dyDp).coerceIn(8f, (containerHeightDp - effH - 64f).coerceAtLeast(8f))
+                                    liveX = (liveX + dxDp).coerceIn(6f, (containerWidthDp - effW - 6f).coerceAtLeast(6f))
+                                    liveY = (liveY + dyDp).coerceIn(8f, (containerHeightDp - effH - 68f).coerceAtLeast(8f))
                                 }
                             )
                         }
-                        .padding(start = 8.dp, end = 2.dp),
+                        .padding(start = 10.dp, end = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
@@ -412,17 +589,20 @@ private fun FloatingDesktopWindow(
                         modifier = Modifier
                             .weight(1f)
                             .clickable {
-                                addressDraft = webView.url ?: window.url
+                                addressDraft = runCatching { webView?.url }.getOrNull() ?: window.url
                                 showAddressBar = !showAddressBar
                             }
                     )
-                    IconButton(onClick = { onFocus(); if (webView.canGoBack()) webView.goBack() }) {
+                    IconButton(onClick = { onFocus(); if (webView?.canGoBack() == true) webView.goBack() }) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Atrás", tint = TitaniumSecondary, modifier = Modifier.size(18.dp))
                     }
                     IconButton(onClick = onMinimize) {
                         Icon(Icons.Outlined.Remove, contentDescription = "Minimizar", tint = TitaniumSecondary, modifier = Modifier.size(18.dp))
                     }
-                    IconButton(onClick = onMaximize) {
+                    IconButton(onClick = {
+                        onMaximize()
+                        resizeTrigger++
+                    }) {
                         Icon(
                             imageVector = if (window.isMaximized) Icons.Outlined.CloseFullscreen else Icons.Outlined.OpenInFull,
                             contentDescription = "Maximizar o restaurar",
@@ -454,12 +634,12 @@ private fun FloatingDesktopWindow(
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
                             keyboardActions = KeyboardActions(onGo = {
                                 val (resolved, _) = InAppUrlResolver.resolve(addressDraft, window.kind)
-                                webView.loadUrl(resolved)
+                                runCatching { webView?.loadUrl(resolved) }
                                 showAddressBar = false
                             }),
                             modifier = Modifier.weight(1f)
                         )
-                        IconButton(onClick = { webView.reload() }) {
+                        IconButton(onClick = { runCatching { webView?.reload() } }) {
                             Icon(Icons.Outlined.Refresh, contentDescription = "Recargar", tint = TitaniumSecondary, modifier = Modifier.size(18.dp))
                         }
                         IconButton(onClick = onBookmark) {
@@ -476,7 +656,7 @@ private fun FloatingDesktopWindow(
                     }
                 }
 
-                if (progress in 1..99) {
+                if (progress in 1..99 && !hasError) {
                     LinearProgressIndicator(
                         progress = { progress / 100f },
                         color = CyanPresence,
@@ -485,17 +665,77 @@ private fun FloatingDesktopWindow(
                     )
                 }
 
-                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                    AndroidView(
-                        factory = {
-                            (webView.parent as? ViewGroup)?.removeView(webView)
-                            webView
-                        },
-                        update = { view -> view.visibility = View.VISIBLE },
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .clip(RoundedCornerShape(bottomStart = 18.dp, bottomEnd = 18.dp))
-                    )
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .padding(horizontal = 2.dp, vertical = 2.dp)
+                        .clip(RoundedCornerShape(bottomStart = cornerDp - 2.dp, bottomEnd = cornerDp - 2.dp))
+                        .clipToBounds()
+                ) {
+                    if (hasError || webView == null) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color(0xFF080C13))
+                                .padding(16.dp),
+                            verticalArrangement = Arrangement.Center,
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text(
+                                text = "El motor visual se reinició para proteger la app.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = TitaniumPrimary
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Surface(
+                                onClick = onReloadCrashed,
+                                shape = RoundedCornerShape(10.dp),
+                                color = CyanDeepContainer,
+                                border = BorderStroke(1.dp, CyanPresence)
+                            ) {
+                                Text(
+                                    text = "Recargar ventana",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = TitaniumPrimary,
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                                )
+                            }
+                        }
+                    } else {
+                        AndroidView(
+                            factory = { ctx ->
+                                ClippedWebHost(ctx, cornerPx).apply {
+                                    (webView.parent as? ViewGroup)?.removeView(webView)
+                                    addView(
+                                        webView,
+                                        FrameLayout.LayoutParams(
+                                            ViewGroup.LayoutParams.MATCH_PARENT,
+                                            ViewGroup.LayoutParams.MATCH_PARENT
+                                        )
+                                    )
+                                }
+                            },
+                            update = { host ->
+                                host.visibility = View.VISIBLE
+                                if (webView.parent !== host) {
+                                    (webView.parent as? ViewGroup)?.removeView(webView)
+                                    host.removeAllViews()
+                                    host.addView(
+                                        webView,
+                                        FrameLayout.LayoutParams(
+                                            ViewGroup.LayoutParams.MATCH_PARENT,
+                                            ViewGroup.LayoutParams.MATCH_PARENT
+                                        )
+                                    )
+                                }
+                                host.invalidateOutline()
+                            },
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clipToBounds()
+                        )
+                    }
 
                     if (!window.isMaximized) {
                         Box(
@@ -506,7 +746,10 @@ private fun FloatingDesktopWindow(
                                 .pointerInput(window.id, containerWidthDp, containerHeightDp) {
                                     detectDragGestures(
                                         onDragStart = { onFocus() },
-                                        onDragEnd = { onResize(liveW, liveH) },
+                                        onDragEnd = {
+                                            onResize(liveW, liveH)
+                                            resizeTrigger++
+                                        },
                                         onDrag = { change, dragAmount ->
                                             change.consume()
                                             val dw = dragAmount.x / density.density
@@ -522,12 +765,18 @@ private fun FloatingDesktopWindow(
                                 modifier = Modifier
                                     .padding(6.dp)
                                     .size(12.dp)
-                                    .background(CyanPresence.copy(alpha = 0.72f), RoundedCornerShape(3.dp))
+                                    .background(CyanPresence.copy(alpha = 0.85f), RoundedCornerShape(3.dp))
                             )
                         }
                     }
                 }
             }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .border(borderWidth, borderColor, windowShape)
+            )
         }
     }
 }
@@ -535,110 +784,110 @@ private fun FloatingDesktopWindow(
 @SuppressLint("SetJavaScriptEnabled")
 private fun createConfiguredWebView(
     context: android.content.Context,
-    initialUrl: String,
     adBlockEnabled: () -> Boolean,
     shouldAutoPlay: () -> Boolean,
     onProgress: (Int) -> Unit,
     onTitle: (String) -> Unit,
     onShowCustomView: (View, WebChromeClient.CustomViewCallback) -> Unit,
-    onHideCustomView: () -> Unit
-): WebView {
-    return WebView(context).apply {
-        setBackgroundColor(android.graphics.Color.rgb(8, 12, 19))
-        layoutParams = ViewGroup.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.MATCH_PARENT
-        )
-        settings.apply {
-            javaScriptEnabled = true
-            domStorageEnabled = true
-            databaseEnabled = true
-            mediaPlaybackRequiresUserGesture = false
-            allowFileAccess = false
-            allowContentAccess = false
-            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-            loadWithOverviewMode = true
-            useWideViewPort = true
-            setSupportMultipleWindows(false)
-            userAgentString = settings.userAgentString + " CapitainInApp/2.0"
-        }
-        webChromeClient = object : WebChromeClient() {
-            override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                onProgress(newProgress)
+    onHideCustomView: () -> Unit,
+    onRenderCrash: () -> Unit
+): WebView? {
+    return runCatching {
+        WebView(context).apply {
+            setBackgroundColor(android.graphics.Color.rgb(8, 12, 19))
+            overScrollMode = View.OVER_SCROLL_NEVER
+            isHorizontalScrollBarEnabled = false
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+            settings.apply {
+                javaScriptEnabled = true
+                domStorageEnabled = true
+                databaseEnabled = true
+                mediaPlaybackRequiresUserGesture = false
+                allowFileAccess = false
+                allowContentAccess = false
+                mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                loadWithOverviewMode = true
+                useWideViewPort = true
+                setSupportZoom(false)
+                builtInZoomControls = false
+                displayZoomControls = false
+                setSupportMultipleWindows(false)
+                javaScriptCanOpenWindowsAutomatically = false
+                textZoom = 94
+                userAgentString = "$userAgentString CapitainInApp/2.1"
             }
+            webChromeClient = object : WebChromeClient() {
+                override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                    onProgress(newProgress)
+                }
 
-            override fun onReceivedTitle(view: WebView?, title: String?) {
-                if (!title.isNullOrBlank()) onTitle(title)
-            }
+                override fun onReceivedTitle(view: WebView?, title: String?) {
+                    if (!title.isNullOrBlank()) onTitle(title)
+                }
 
-            override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
-                if (view != null && callback != null) onShowCustomView(view, callback)
-            }
+                override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
+                    if (view != null && callback != null) onShowCustomView(view, callback)
+                }
 
-            override fun onHideCustomView() {
-                onHideCustomView()
+                override fun onHideCustomView() {
+                    onHideCustomView()
+                }
             }
-        }
-        webViewClient = object : WebViewClient() {
-            override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
-                if (adBlockEnabled()) {
-                    val host = request?.url?.host?.lowercase().orEmpty()
-                    if (blockedAdHosts.any { host == it || host.endsWith(".$it") }) {
-                        return WebResourceResponse("text/plain", "UTF-8", ByteArrayInputStream(ByteArray(0)))
+            webViewClient = object : WebViewClient() {
+                override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                    onRenderCrash()
+                    return true
+                }
+
+                override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
+                    if (adBlockEnabled()) {
+                        val host = request?.url?.host?.lowercase().orEmpty()
+                        if (blockedAdHosts.any { host == it || host.endsWith(".$it") }) {
+                            return WebResourceResponse("text/plain", "UTF-8", ByteArrayInputStream(ByteArray(0)))
+                        }
+                    }
+                    return super.shouldInterceptRequest(view, request)
+                }
+
+                override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                    val uri = request?.url ?: return true
+                    val scheme = uri.scheme?.lowercase().orEmpty()
+                    if (scheme == "https" || scheme == "about") {
+                        return false
+                    }
+                    return true
+                }
+
+                override fun onPageCommitVisible(view: WebView?, url: String?) {
+                    super.onPageCommitVisible(view, url)
+                    runCatching { view?.evaluateJavascript(responsiveFitJs, null) }
+                }
+
+                override fun onPageFinished(view: WebView?, url: String?) {
+                    super.onPageFinished(view, url)
+                    val safeView = view ?: return
+                    val safeUrl = url ?: return
+                    runCatching { safeView.evaluateJavascript(responsiveFitJs, null) }
+                    if (shouldAutoPlay()) {
+                        buildAutoPlayJs(safeUrl)?.let { js ->
+                            runCatching { safeView.evaluateJavascript(js, null) }
+                        }
                     }
                 }
-                return super.shouldInterceptRequest(view, request)
-            }
-
-            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-                val uri = request?.url ?: return true
-                val scheme = uri.scheme?.lowercase().orEmpty()
-                return !(scheme == "https" || scheme == "about")
-            }
-
-            override fun onPageFinished(view: WebView?, url: String?) {
-                super.onPageFinished(view, url)
-                if (!shouldAutoPlay() || view == null || url == null) return
-                val lower = url.lowercase()
-                if (lower.contains("youtube.com/results")) {
-                    val clickFirstJs = """
-                        (function() {
-                            var tries = 0;
-                            var timer = setInterval(function() {
-                                tries++;
-                                var link = document.querySelector('a[href*="/watch?v="]');
-                                if (link) {
-                                    clearInterval(timer);
-                                    link.click();
-                                }
-                                if (tries > 14) clearInterval(timer);
-                            }, 450);
-                        })();
-                    """.trimIndent()
-                    view.evaluateJavascript(clickFirstJs, null)
-                } else if (lower.contains("youtube.com/watch") || lower.contains("youtube.com/embed")) {
-                    val playJs = """
-                        (function() {
-                            var tries = 0;
-                            var timer = setInterval(function() {
-                                tries++;
-                                var v = document.querySelector('video');
-                                if (v) {
-                                    v.muted = false;
-                                    var p = v.play();
-                                    if (p && p.catch) { p.catch(function(){}); }
-                                    var btn = document.querySelector('.ytp-large-play-button, button[aria-label*="Play"], button[aria-label*="Reproducir"]');
-                                    if (btn && v.paused) { btn.click(); }
-                                    if (!v.paused && tries >= 3) clearInterval(timer);
-                                }
-                                if (tries > 18) clearInterval(timer);
-                            }, 500);
-                        })();
-                    """.trimIndent()
-                    view.evaluateJavascript(playJs, null)
-                }
             }
         }
-        loadUrl(initialUrl)
+    }.getOrElse {
+        runCatching {
+            val tv = TextView(context).apply {
+                text = "WebView no disponible en este momento."
+                setTextColor(android.graphics.Color.WHITE)
+                gravity = Gravity.CENTER
+            }
+            tv.visibility = View.VISIBLE
+        }
+        null
     }
 }

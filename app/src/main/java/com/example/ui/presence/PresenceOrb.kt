@@ -68,7 +68,8 @@ fun PresenceOrb(
     modifier: Modifier = Modifier,
     orbSize: Dp = 264.dp,
     showFloorReflection: Boolean = true,
-    forceVisible: Boolean = false
+    forceVisible: Boolean = false,
+    moodColor: Color? = null
 ) {
     val visible = forceVisible || (mode != PresenceMode.WORKING && mode != PresenceMode.SLEEP)
     val orbCd = stringResource(R.string.cd_presence_orb)
@@ -116,9 +117,9 @@ fun PresenceOrb(
 
         val accentColor = when (mode) {
             PresenceMode.ERROR -> CrimsonRisk
-            PresenceMode.LISTENING -> CyanPresence
-            PresenceMode.SPEAKING -> CyanMuted
-            else -> CyanPresence
+            PresenceMode.LISTENING -> moodColor ?: CyanPresence
+            PresenceMode.SPEAKING -> moodColor ?: CyanMuted
+            else -> moodColor ?: CyanPresence
         }
 
         val scaleFactor = if (reducedMotion) {
@@ -327,7 +328,8 @@ fun VoiceWaveformBar(
     mode: PresenceMode,
     amplitude: Float,
     reducedMotion: Boolean,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    moodColor: Color? = null
 ) {
     val active = mode == PresenceMode.LISTENING || mode == PresenceMode.SPEAKING
     val smoothAmp by animateFloatAsState(
@@ -351,7 +353,7 @@ fun VoiceWaveformBar(
     )
     val barColor = when (mode) {
         PresenceMode.ERROR -> CrimsonRisk
-        else -> CyanPresence
+        else -> moodColor ?: CyanPresence
     }
 
     Canvas(

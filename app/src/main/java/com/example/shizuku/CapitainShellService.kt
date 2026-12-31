@@ -3,6 +3,7 @@ package com.example.shizuku
 import android.os.Process
 import java.io.BufferedReader
 import java.io.InputStreamReader
+import java.util.concurrent.TimeUnit
 import kotlin.system.exitProcess
 
 class CapitainShellService : ICapitainShellService.Stub() {
@@ -17,20 +18,31 @@ class CapitainShellService : ICapitainShellService.Stub() {
             val outBuilder = StringBuilder()
             val errBuilder = StringBuilder()
             val outThread = Thread {
-                BufferedReader(InputStreamReader(process.inputStream)).useLines { lines ->
-                    lines.take(400).forEach { outBuilder.appendLine(it) }
+                runCatching {
+                    BufferedReader(InputStreamReader(process.inputStream)).useLines { lines ->
+                        lines.take(400).forEach { outBuilder.appendLine(it) }
+                    }
                 }
             }
             val errThread = Thread {
-                BufferedReader(InputStreamReader(process.errorStream)).useLines { lines ->
-                    lines.take(200).forEach { errBuilder.appendLine(it) }
+                runCatching {
+                    BufferedReader(InputStreamReader(process.errorStream)).useLines { lines ->
+                        lines.take(200).forEach { errBuilder.appendLine(it) }
+                    }
                 }
             }
             outThread.start()
             errThread.start()
-            val code = process.waitFor()
-            outThread.join(2500L)
-            errThread.join(2500L)
+            val finished = process.waitFor(8, TimeUnit.SECONDS)
+            if (!finished) {
+                process.destroyForcibly()
+                outThread.join(400L)
+                errThread.join(400L)
+                return@runCatching "ERROR:timeout:Comando excedió 8 segundos"
+            }
+            val code = process.exitValue()
+            outThread.join(1500L)
+            errThread.join(1500L)
             if (code == 0) {
                 outBuilder.toString().trim().ifEmpty { "OK" }
             } else {

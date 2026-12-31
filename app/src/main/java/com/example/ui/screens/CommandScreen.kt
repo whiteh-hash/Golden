@@ -201,8 +201,11 @@ fun CommandScreen(
 
             Spacer(modifier = Modifier.height(if (compactHeight || reportActive) 4.dp else 12.dp))
 
+            val moodAccent = Color(uiState.mood.accentHex)
             LiveStatusPill(
                 mode = uiState.presenceMode,
+                moodLabel = uiState.mood.label,
+                moodColor = moodAccent,
                 hasToken = uiState.hasToken,
                 modelName = uiState.activeModel,
                 onClick = {
@@ -241,7 +244,8 @@ fun CommandScreen(
                         onClick = { if (!reportActive) onToggleVoice() },
                         orbSize = orbDiameter,
                         showFloorReflection = !compactHeight && !reportActive,
-                        forceVisible = reportActive || uiState.presenceMode == PresenceMode.WORKING
+                        forceVisible = reportActive || uiState.presenceMode == PresenceMode.WORKING,
+                        moodColor = moodAccent
                     )
                 }
 
@@ -331,6 +335,7 @@ fun CommandScreen(
                     mode = uiState.presenceMode,
                     amplitude = amplitude,
                     reducedMotion = uiState.reducedMotion,
+                    moodColor = Color(uiState.mood.accentHex),
                     modifier = Modifier
                         .widthIn(max = 460.dp)
                         .padding(horizontal = 22.dp)
@@ -444,6 +449,7 @@ fun CommandScreen(
                         mode = uiState.presenceMode,
                         amplitude = amplitude,
                         reducedMotion = uiState.reducedMotion,
+                        moodColor = Color(uiState.mood.accentHex),
                         modifier = Modifier
                             .weight(1f)
                             .height(28.dp)
@@ -612,6 +618,8 @@ private fun ReferenceTopBar(
 @Composable
 private fun LiveStatusPill(
     mode: PresenceMode,
+    moodLabel: String,
+    moodColor: Color,
     hasToken: Boolean,
     modelName: String,
     onClick: () -> Unit
@@ -628,7 +636,7 @@ private fun LiveStatusPill(
     val accent = when {
         mode == PresenceMode.ERROR -> CrimsonRisk
         !hasToken && mode == PresenceMode.IDLE -> AmberAttention
-        else -> CyanPresence
+        else -> moodColor
     }
 
     Surface(
@@ -641,7 +649,7 @@ private fun LiveStatusPill(
         Row(
             modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Canvas(modifier = Modifier.size(14.dp)) {
                 val c = Offset(size.width / 2f, size.height / 2f)
@@ -663,11 +671,16 @@ private fun LiveStatusPill(
                 ),
                 color = TitaniumPrimary
             )
-            if (hasToken && mode == PresenceMode.IDLE) {
+            Text(
+                text = "· ${moodLabel.uppercase()}",
+                style = MaterialTheme.typography.labelSmall,
+                color = accent.copy(alpha = 0.9f)
+            )
+            if (hasToken && mode == PresenceMode.IDLE && modelName.isNotBlank()) {
                 Text(
-                    text = "· ${modelName.substringAfterLast("/").take(14).uppercase()}",
+                    text = "· ${modelName.substringAfterLast("/").take(10).uppercase()}",
                     style = MaterialTheme.typography.labelSmall,
-                    color = accent.copy(alpha = 0.85f)
+                    color = TitaniumSecondary.copy(alpha = 0.72f)
                 )
             }
         }

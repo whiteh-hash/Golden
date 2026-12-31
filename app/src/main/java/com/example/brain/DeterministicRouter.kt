@@ -10,6 +10,7 @@ sealed interface DeterministicMatch {
     data class ToolRequest(val name: String, val argsJson: String) : DeterministicMatch
     data class WindowCommand(val action: String, val targetHint: String = "") : DeterministicMatch
     data class RoutineTrigger(val name: String) : DeterministicMatch
+    data class MoodSwitch(val moodName: String) : DeterministicMatch
     data object UndoRequest : DeterministicMatch
     data class InAppWindowRequest(
         val urlOrQuery: String,
@@ -31,6 +32,7 @@ object DeterministicRouter {
     private val timerSecRegex = Regex("""(?:temporizador|timer).{0,16}?(\d{1,4})\s*(?:seg|segundos?)""", RegexOption.IGNORE_CASE)
     private val remindInRegex = Regex("""(?:recu[eé]rdame)\s+(.+?)\s+en\s+(\d{1,3})\s*(?:min|minutos?)""", RegexOption.IGNORE_CASE)
     private val noteRegex = Regex("""^(?:anota|apunta|guarda\s+nota)[:\s]+(.+)$""", RegexOption.IGNORE_CASE)
+    private val typeSmartRegex = Regex("""^(?:escribe|teclea|redacta\s+y\s+escribe)[:\s]+(.+)$""", RegexOption.IGNORE_CASE)
     private val weatherCityRegex = Regex("""(?:clima|tiempo)\s+(?:en|de)\s+([a-zA-ZáéíóúÁÉÍÓÚñÑ ]{2,40})""", RegexOption.IGNORE_CASE)
 
     private val openYtSearchPlayRegex = Regex(
@@ -95,6 +97,60 @@ object DeterministicRouter {
         }
         if (text == "buenos días" || text == "buenos dias") {
             return DeterministicMatch.RoutineTrigger("Buenos días")
+        }
+        if (text.contains("ponte ingenioso") || text.contains("modo ingenioso")) {
+            return DeterministicMatch.MoodSwitch("WITTY")
+        }
+        if (text.contains("ponte animado") || text.contains("modo animado")) {
+            return DeterministicMatch.MoodSwitch("ENTHUSIASTIC")
+        }
+        if (text.contains("ponte sereno") || text.contains("modo sereno") || text.contains("ánimo automático") || text.contains("animo automatico")) {
+            return DeterministicMatch.MoodSwitch("AUTO")
+        }
+        if (text.contains("ponte concentrado") || text.contains("modo concentrado")) {
+            return DeterministicMatch.MoodSwitch("FOCUSED")
+        }
+        if (text.contains("modo oscuro")) {
+            return DeterministicMatch.ToolRequest("toggle_dark_mode", JSONObject().put("mode", "yes").toString())
+        }
+        if (text.contains("modo claro")) {
+            return DeterministicMatch.ToolRequest("toggle_dark_mode", JSONObject().put("mode", "no").toString())
+        }
+        if (text.contains("modo turbo") || text.contains("animaciones rápidas") || text.contains("animaciones rapidas")) {
+            return DeterministicMatch.ToolRequest("set_animation_speed", JSONObject().put("scale", "0.5").toString())
+        }
+        if (text.contains("animaciones normales") || text.contains("restaura animaciones")) {
+            return DeterministicMatch.ToolRequest("set_animation_speed", JSONObject().put("scale", "1.0").toString())
+        }
+        if (text.contains("estado de ram") || text.contains("telemetría") || text.contains("telemetria") || text.contains("espacio libre")) {
+            return DeterministicMatch.ToolRequest("get_system_telemetry", "{}")
+        }
+        if (text == "ve al inicio" || text == "pantalla de inicio" || text == "home") {
+            return DeterministicMatch.ToolRequest("press_nav_key", JSONObject().put("action", "home").toString())
+        }
+        if (text == "vuelve atrás" || text == "vuelve atras" || text == "botón atrás" || text == "boton atras") {
+            return DeterministicMatch.ToolRequest("press_nav_key", JSONObject().put("action", "back").toString())
+        }
+        if (text.contains("apps recientes") || text == "recientes") {
+            return DeterministicMatch.ToolRequest("press_nav_key", JSONObject().put("action", "recents").toString())
+        }
+        if (text.contains("abre notificaciones") || text.contains("baja notificaciones")) {
+            return DeterministicMatch.ToolRequest("press_nav_key", JSONObject().put("action", "notifications").toString())
+        }
+        if (text.contains("abre panel rápido") || text.contains("panel rapido")) {
+            return DeterministicMatch.ToolRequest("press_nav_key", JSONObject().put("action", "quick_settings").toString())
+        }
+        if (text.contains("bloquea pantalla") || text.contains("apaga pantalla")) {
+            return DeterministicMatch.ToolRequest("press_nav_key", JSONObject().put("action", "lock").toString())
+        }
+        typeSmartRegex.find(original)?.let { m ->
+            val content = m.groupValues[1].trim()
+            if (content.isNotBlank()) {
+                return DeterministicMatch.ToolRequest(
+                    "type_text_smart",
+                    JSONObject().put("text", content).put("mode", "smart").toString()
+                )
+            }
         }
 
         if (text.contains("qué hora") || text.contains("que hora") || text == "hora") {

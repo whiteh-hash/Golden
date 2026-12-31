@@ -36,7 +36,8 @@ object PersonaContract {
 
         Ejecución directa con Shizuku y herramientas tipadas:
         Cuando una herramienta esté listada como activa y Shizuku esté conectado, ejecútala directamente con tool calling en lugar de pedirle al usuario que abra Ajustes.
-        Si el usuario nombra una aplicación de forma común, invoca primero list_installed_apps para obtener el paquete exacto y luego ejecuta launch_app, stop_app, set_app_enabled, get_app_info, get_app_permissions, grant_permission, revoke_permission, battery_whitelist, set_standby_bucket o set_appops.
+        Si el usuario nombra una aplicación de forma común, invoca primero list_installed_apps para obtener el paquete exacto y luego ejecuta launch_app, stop_app, kill_background_app, set_app_enabled, get_app_info, get_app_permissions, grant_permission, revoke_permission, battery_whitelist, set_standby_bucket o set_appops.
+        Tienes capacidades avanzadas de sistema vía Shizuku cuando estén autorizadas: toggle_dark_mode, set_animation_speed, set_screen_timeout, set_auto_rotate, set_nfc, set_stay_awake, set_font_scale, get_system_telemetry, list_running_tasks, press_nav_key y type_text_smart (escritura humana rápida con acentos).
         Para automatización de pantalla (input_tap o input_swipe), invoca primero get_foreground_app y get_ui_dump para leer coordenadas reales.
         Para herramientas con confirmación de nivel 1 o nivel 2 (biométrica), invócalas igualmente: la aplicación mostrará la tarjeta segura antes de ejecutar.
         Nunca propongas comandos de shell libres ni cadenas de intérprete.
@@ -50,7 +51,8 @@ object PersonaContract {
         activeToolNames: List<String>,
         facts: List<FactEntity>,
         deviceModel: String,
-        androidSdk: Int
+        androidSdk: Int,
+        mood: CapitainMood = CapitainMood.NEUTRAL
     ): String {
         val nowFormat = SimpleDateFormat("EEEE d 'de' MMMM 'de' yyyy, HH:mm", Locale.forLanguageTag("es-419"))
         val timestamp = nowFormat.format(Date())
@@ -64,6 +66,8 @@ object PersonaContract {
             .ifBlank { "ninguna" }
 
         val sb = StringBuilder(BASE_CONTRACT)
+        sb.append("\n\nFase emocional activa: ").append(mood.label.uppercase(Locale.ROOT)).append('\n')
+        sb.append(mood.promptTone)
         sb.append("\n\nContexto en vivo del dispositivo:\n")
         sb.append("- Fecha y hora local: ").append(timestamp).append('\n')
         sb.append("- Dispositivo: ").append(deviceModel).append(" (SDK ").append(androidSdk).append(")\n")

@@ -12,11 +12,14 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.CapitainApp
+import com.example.brain.CapitainMood
 import com.example.brain.DeterministicMatch
 import com.example.brain.DeterministicRouter
 import com.example.brain.KeyUsageInfo
 import com.example.brain.OpenRouterOutcome
 import com.example.brain.PersonaContract
+import com.example.brain.PersonalityEngine
+import com.example.brain.ResearchTelemetry
 import com.example.data.AuditEntryEntity
 import com.example.data.BookmarkEntity
 import com.example.data.ConsentRecordEntity
@@ -36,6 +39,7 @@ import com.example.system.CapitainNotificationService
 import com.example.system.ContactMatch
 import com.example.system.DiagnosticCheckItem
 import com.example.system.DiagnosticsEngine
+import com.example.system.HumanTypingEngine
 import com.example.system.PodcastEpisode
 import com.example.system.ReminderScheduler
 import com.example.system.SensorSnapshot
@@ -113,7 +117,9 @@ data class CapitainUiState(
     val diagnostics: List<DiagnosticCheckItem> = emptyList(),
     val keyUsage: KeyUsageInfo? = null,
     val modelLatencyText: String = "",
-    val updateResult: UpdateCheckResult? = null
+    val updateResult: UpdateCheckResult? = null,
+    val mood: CapitainMood = CapitainMood.NEUTRAL,
+    val manualMoodOverride: CapitainMood? = null
 )
 
 class CapitainViewModel(application: Application) : AndroidViewModel(application) {
@@ -194,6 +200,7 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
     private var activeJob: Job? = null
     private var auraFadeJob: Job? = null
     private var progressSpeechJob: Job? = null
+    private var researchTelemetry = ResearchTelemetry()
     private var windowZCounter = 1
     var onExternalVoiceTrigger: (() -> Unit)? = null
 
@@ -390,12 +397,26 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
             CapitainHelpers.extractImplicitFacts(input).forEach { (k, v) ->
                 repository.upsertFact(k, v)
             }
+            applyDynamicMood(input = input)
 
             val localMatch = DeterministicRouter.tryMatch(input)
             when (localMatch) {
                 is DeterministicMatch.LocalAnswer -> {
                     repository.addEpisode(input, localMatch.text, "local-rules")
                     speakReply(localMatch.text, actor)
+                    return@launch
+                }
+                is DeterministicMatch.MoodSwitch -> {
+                    val override = if (localMatch.moodName == "AUTO") null else runCatching { CapitainMood.valueOf(localMatch.moodName) }.getOrNull()
+                    _uiState.value = _uiState.value.copy(manualMoodOverride = override)
+                    val chosen = applyDynamicMood(input = input, manualOverride = override)
+                    val msg = if (override == null) {
+                        "Ánimo en modo automático, jefe. Ahora estoy ${chosen.label.lowercase()}."
+                    } else {
+                        "Fase emocional cambiada a ${chosen.label}, jefe."
+                    }
+                    repository.addEpisode(input, msg, "personality")
+                    speakReply(msg, actor)
                     return@launch
                 }
                 is DeterministicMatch.UndoRequest -> {
@@ -413,6 +434,7 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
                     return@launch
                 }
                 is DeterministicMatch.InAppWindowRequest -> {
+                    applyDynamicMood(input = input, isSuccess = true)
                     openInAppWindow(localMatch.urlOrQuery, localMatch.title, localMatch.kind, localMatch.autoPlay)
                     val reply = if (localMatch.autoPlay) {
                         "Buscando y reproduciendo ${localMatch.urlOrQuery} dentro de C.A.P.I.T.A.I.N., jefe."
@@ -453,6 +475,12 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
             }
 
             val needsAura = CapitainHelpers.looksLikeWebSearch(input) || input.contains("informe", ignoreCase = true) || input.contains("briefing", ignoreCase = true)
+            applyDynamicMood(input = input, isWorking = needsAura)
+            researchTelemetry = ResearchTelemetry(
+                query = input.take(60),
+                phase = if (needsAura) "buscando" else "razonando",
+                startedAtMillis = System.currentTimeMillis()
+            )
             _uiState.value = _uiState.value.copy(
                 presenceMode = PresenceMode.WORKING,
                 aura = if (needsAura) AuraState(AuraPhase.SEARCHING, 0.14f, "Jefe, estoy en eso...") else AuraState()
@@ -481,6 +509,7 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
                 when (outcome) {
                     is OpenRouterOutcome.Failure -> {
                         cancelProgressNarration()
+                        applyDynamicMood(input = input, isError = true)
                         finishAura(AuraPhase.ERROR, "Error OpenRouter")
                         _uiState.value = _uiState.value.copy(
                             presenceMode = PresenceMode.ERROR,
@@ -544,7 +573,8 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
                             val toolContent = when (result) {
                                 is ToolExecutionResult.Completed -> {
                                     if (call.name == "web_search") {
-                                        CapitainHelpers.extractSourcesFromPayload(result.payloadJson).forEach { src ->
+                                        val found = CapitainHelpers.extractSourcesFromPayload(result.payloadJson)
+                                        found.forEach { src ->
                                             collectedSources.add(src.title to src.url)
                                             reportPanels.add(
                                                 ReportPanel(
@@ -558,6 +588,13 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
                                                 )
                                             )
                                         }
+                                        researchTelemetry = researchTelemetry.copy(
+                                            phase = "sintetizando",
+                                            sourcesFound = collectedSources.distinctBy { it.second }.size,
+                                            imagesFound = reportPanels.count { it.imageUrl.startsWith("https://") },
+                                            latestSourceTitle = found.firstOrNull()?.title ?: researchTelemetry.latestSourceTitle,
+                                            activeModel = activeModel
+                                        )
                                     } else if (call.name == "web_extract") {
                                         val obj = runCatching { JSONObject(result.payloadJson) }.getOrNull()
                                         if (obj != null) {
@@ -575,6 +612,13 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
                                                         referenceUrl = url,
                                                         imageUrl = obj.optString("image_url")
                                                     )
+                                                )
+                                                researchTelemetry = researchTelemetry.copy(
+                                                    phase = "extrayendo",
+                                                    sourcesFound = collectedSources.distinctBy { it.second }.size,
+                                                    pagesExtracted = researchTelemetry.pagesExtracted + 1,
+                                                    imagesFound = reportPanels.count { it.imageUrl.startsWith("https://") },
+                                                    latestSourceTitle = title.ifBlank { url }
                                                 )
                                             }
                                         }
@@ -605,11 +649,16 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
 
             cancelProgressNarration()
             if (finalText.isBlank()) finalText = "Listo, jefe."
+            applyDynamicMood(input = input, isSuccess = true)
             repository.addEpisode(input, finalText, activeModel, collectedSources.distinctBy { it.second }.take(6))
 
             val openedReport = reportPanels.isNotEmpty() || input.contains("informe", ignoreCase = true) || input.contains("briefing", ignoreCase = true)
             if (openedReport) {
                 openGeneratedReport(input.take(46), "Síntesis estructurada con fuentes en vivo", finalText, activeModel, reportPanels)
+            } else if (_uiState.value.streamingDraft.isBlank()) {
+                HumanTypingEngine.streamFastHuman(finalText) { draft ->
+                    _uiState.value = _uiState.value.copy(streamingDraft = draft)
+                }
             }
             finishAura(AuraPhase.DONE, "Completado")
             _uiState.value = _uiState.value.copy(streamingDraft = "", presenceMode = PresenceMode.IDLE)
@@ -618,16 +667,29 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
     }
 
     private suspend fun runDirectScrapeBriefing(query: String) {
+        applyDynamicMood(input = query, isWorking = true)
+        researchTelemetry = ResearchTelemetry(
+            query = query.take(60),
+            phase = "buscando",
+            startedAtMillis = System.currentTimeMillis()
+        )
         _uiState.value = _uiState.value.copy(
             presenceMode = PresenceMode.WORKING,
             aura = AuraState(AuraPhase.SEARCHING, 0.15f, "Jefe, buscando fuentes...")
         )
         startProgressNarration()
         val res = scraper.search(query, maxResults = 6) { p, label ->
+            researchTelemetry = researchTelemetry.copy(phase = label)
             _uiState.value = _uiState.value.copy(aura = AuraState(AuraPhase.LOADING, p, label))
         }
+        researchTelemetry = researchTelemetry.copy(
+            sourcesFound = res.results.size,
+            imagesFound = res.results.count { it.imageUrl.startsWith("https://") },
+            latestSourceTitle = res.results.firstOrNull()?.title.orEmpty()
+        )
         if (res.results.isEmpty()) {
             cancelProgressNarration()
+            applyDynamicMood(input = query, isError = true)
             finishAura(AuraPhase.ERROR, "Sin resultados")
             _uiState.value = _uiState.value.copy(presenceMode = PresenceMode.ERROR, statusMessage = res.warning ?: "No se obtuvieron resultados web.")
             return
@@ -638,6 +700,7 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
         val summary = "Recuperé ${res.results.size} fuentes reales mediante ${res.engineUsed}."
         repository.addEpisode(query, summary, res.engineUsed, res.results.map { it.title to it.url })
         cancelProgressNarration()
+        applyDynamicMood(input = query, isSuccess = true)
         openGeneratedReport(query.take(46), "Motor nativo: ${res.engineUsed}", summary, res.engineUsed, panels)
         finishAura(AuraPhase.DONE, "Fuentes listas")
     }
@@ -1187,16 +1250,46 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
     private fun startProgressNarration() {
         cancelProgressNarration()
         progressSpeechJob = viewModelScope.launch {
-            voice.speakQuickStatus("Jefe, estoy en eso.")
-            delay(3800L)
-            if (_uiState.value.presenceMode == PresenceMode.WORKING && _uiState.value.activeReport == null) {
-                voice.speakQuickStatus("Revisando las fuentes, jefe.")
-            }
-            delay(4400L)
-            if (_uiState.value.presenceMode == PresenceMode.WORKING && _uiState.value.activeReport == null) {
-                voice.speakQuickStatus("Dame un segundo, jefe, ya casi estoy listo.")
+            var tick = 1
+            voice.speakQuickStatus("Jefe, estoy en eso. Te reporto cada cinco segundos.")
+            while (true) {
+                delay(5000L)
+                if (_uiState.value.presenceMode != PresenceMode.WORKING || _uiState.value.activeReport != null) {
+                    break
+                }
+                val line = PersonalityEngine.progressUpdateLine(
+                    telemetry = researchTelemetry,
+                    tickNumber = tick,
+                    mood = _uiState.value.mood
+                )
+                tick++
+                _uiState.value = _uiState.value.copy(
+                    aura = _uiState.value.aura.copy(statusText = line)
+                )
+                voice.speakQuickStatus(line)
             }
         }
+    }
+
+    private fun applyDynamicMood(
+        input: String,
+        manualOverride: CapitainMood? = _uiState.value.manualMoodOverride,
+        isWorking: Boolean = false,
+        isError: Boolean = false,
+        isSuccess: Boolean = false
+    ): CapitainMood {
+        val mood = PersonalityEngine.evaluateMood(
+            input = input,
+            manualOverride = manualOverride,
+            isWorking = isWorking,
+            isError = isError,
+            isSuccess = isSuccess,
+            isQuietHours = _uiState.value.settings.quietHoursEnabled,
+            lowBattery = _uiState.value.lowBatteryDisabled
+        )
+        _uiState.value = _uiState.value.copy(mood = mood)
+        voice.setMoodOffsets(mood.speechRateOffset, mood.speechPitchOffset)
+        return mood
     }
 
     private fun cancelProgressNarration() {
@@ -1314,8 +1407,8 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
     }
 
     private fun stopVoiceService() {
-        val intent = Intent(app, CapitainVoiceService::class.java).apply { action = CapitainVoiceService.ACTION_STOP }
-        runCatching { app.startService(intent) }
+        val intent = Intent(app, CapitainVoiceService::class.java)
+        runCatching { app.stopService(intent) }
         _uiState.value = _uiState.value.copy(voiceServiceRunning = false)
     }
 
@@ -1323,7 +1416,15 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
         val messages = JSONArray()
         val facts = repository.getAllFacts()
         val activeToolNames = toolBus.getActiveToolNames(consentedIds, snap.isConnected)
-        val systemPrompt = PersonaContract.buildSystemPrompt(snap, consentedIds, activeToolNames, facts, "${Build.MANUFACTURER} ${Build.MODEL}", Build.VERSION.SDK_INT)
+        val systemPrompt = PersonaContract.buildSystemPrompt(
+            shizukuSnapshot = snap,
+            consentedCategoryIds = consentedIds,
+            activeToolNames = activeToolNames,
+            facts = facts,
+            deviceModel = "${Build.MANUFACTURER} ${Build.MODEL}",
+            androidSdk = Build.VERSION.SDK_INT,
+            mood = _uiState.value.mood
+        )
         messages.put(JSONObject().put("role", "system").put("content", systemPrompt))
         repository.getRecentEpisodes(6).forEach { ep ->
             messages.put(JSONObject().put("role", "user").put("content", ep.userInput))
