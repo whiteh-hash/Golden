@@ -8,6 +8,7 @@ import com.example.data.CapitainRepository
 import com.example.scraper.WebScraperEngine
 import com.example.security.SecureTokenStore
 import com.example.shizuku.ShizukuGateway
+import com.example.shell.WorkspaceShellEngine
 import com.example.system.DeviceSensorsEngine
 import com.example.system.MediaControlEngine
 import com.example.system.WeatherEngine
@@ -29,6 +30,8 @@ class CapitainApp : Application() {
     lateinit var undoManager: ActionUndoManager
         private set
     lateinit var shizukuGateway: ShizukuGateway
+        private set
+    lateinit var shellEngine: WorkspaceShellEngine
         private set
     lateinit var scraperEngine: WebScraperEngine
         private set
@@ -56,6 +59,7 @@ class CapitainApp : Application() {
         repository = CapitainRepository(database)
         undoManager = ActionUndoManager()
         shizukuGateway = ShizukuGateway(this)
+        shellEngine = WorkspaceShellEngine(this, shizukuGateway)
         scraperEngine = WebScraperEngine(this, repository)
         openRouterClient = OpenRouterClient()
         sensorsEngine = DeviceSensorsEngine(this)
@@ -72,6 +76,7 @@ class CapitainApp : Application() {
         toolBus = ToolBus(
             context = this,
             shizuku = shizukuGateway,
+            shell = shellEngine,
             scraper = scraperEngine,
             repository = repository,
             deviceHandlers = deviceToolHandlers,

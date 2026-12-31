@@ -33,7 +33,16 @@ object ToolSchemas {
             "read_recent_notifications",
             "reply_notification",
             "read_clipboard",
-            "write_clipboard"
+            "write_clipboard",
+            "shell_exec",
+            "workspace_list",
+            "workspace_read",
+            "workspace_write",
+            "workspace_search",
+            "workspace_delete",
+            "ubuntu_status",
+            "list_playbooks",
+            "save_playbook"
         )
         if (!shizukuConnected) return names
         if (ConsentCategory.SYSTEM_SETTINGS.id in consentedCategories) {
@@ -306,6 +315,87 @@ object ToolSchemas {
                 properties = JSONObject()
                     .put("query", propString("Filtro opcional por nombre o paquete")),
                 required = emptyList()
+            )
+        )
+        array.put(
+            toolSchema(
+                name = "shell_exec",
+                description = "Ejecuta un comando seguro en la consola integrada (workspace sandbox local: ls, tree, cat, grep, calc, json, csv, zip, hash, sysinfo, ubuntu; o consultas Shizuku de solo lectura si está autorizado: df, free, ps, top, dumpsys, getprop, ip addr, pm list, logcat -d -t 40).",
+                properties = JSONObject().put("command", propString("Comando a ejecutar sin encadenamientos ni redirecciones")),
+                required = listOf("command")
+            )
+        )
+        array.put(
+            toolSchema(
+                name = "workspace_list",
+                description = "Lista los archivos y carpetas dentro del espacio de trabajo persistente de C.A.P.I.T.A.I.N.",
+                properties = JSONObject().put("path", propString("Subcarpeta opcional dentro del workspace")),
+                required = emptyList()
+            )
+        )
+        array.put(
+            toolSchema(
+                name = "workspace_read",
+                description = "Lee el contenido de un archivo de texto, script, JSON o CSV dentro del workspace.",
+                properties = JSONObject().put("path", propString("Ruta relativa dentro del workspace")),
+                required = listOf("path")
+            )
+        )
+        array.put(
+            toolSchema(
+                name = "workspace_write",
+                description = "Crea, sobrescribe o anexa un archivo, script, nota técnica o reporte dentro del workspace persistente.",
+                properties = JSONObject()
+                    .put("path", propString("Ruta relativa, ej. reportes/analisis.txt o scripts/nota.sh"))
+                    .put("content", propString("Contenido completo"))
+                    .put("append", propBool("true para anexar al final, false para sobrescribir")),
+                required = listOf("path", "content")
+            )
+        )
+        array.put(
+            toolSchema(
+                name = "workspace_search",
+                description = "Busca texto dentro de los archivos del workspace local.",
+                properties = JSONObject()
+                    .put("query", propString("Texto a buscar"))
+                    .put("path", propString("Subcarpeta o archivo opcional")),
+                required = listOf("query")
+            )
+        )
+        array.put(
+            toolSchema(
+                name = "workspace_delete",
+                description = "Elimina un archivo o subcarpeta específica dentro del workspace local.",
+                properties = JSONObject().put("path", propString("Ruta relativa a eliminar")),
+                required = listOf("path")
+            )
+        )
+        array.put(
+            toolSchema(
+                name = "ubuntu_status",
+                description = "Verifica el kernel Linux real, arquitectura ARM64, estado de Termux y opcionalmente genera el script de instalación de Ubuntu PRoot.",
+                properties = JSONObject().put("generate_script", propBool("true para generar scripts/setup_ubuntu_termux.sh")),
+                required = emptyList()
+            )
+        )
+        array.put(
+            toolSchema(
+                name = "list_playbooks",
+                description = "Lista los playbooks (automatizaciones multi-paso) guardados en workspace/playbooks.",
+                properties = JSONObject(),
+                required = emptyList()
+            )
+        )
+        array.put(
+            toolSchema(
+                name = "save_playbook",
+                description = "Crea y guarda una automatización reutilizable multi-paso en workspace/playbooks.",
+                properties = JSONObject()
+                    .put("id", propString("Identificador corto en minúsculas con guiones bajos"))
+                    .put("name", propString("Nombre visible del playbook"))
+                    .put("description", propString("Qué hace el playbook"))
+                    .put("steps_json", propString("Array JSON de pasos: [{\"kind\":\"shell|tool\",\"command\":\"...\",\"args_json\":\"{}\"}]")),
+                required = listOf("id", "name", "steps_json")
             )
         )
         if (ConsentCategory.SYSTEM_SETTINGS.id in consentedCategories) {

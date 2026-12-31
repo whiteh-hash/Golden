@@ -10,6 +10,8 @@ sealed interface DeterministicMatch {
     data class ToolRequest(val name: String, val argsJson: String) : DeterministicMatch
     data class WindowCommand(val action: String, val targetHint: String = "") : DeterministicMatch
     data class RoutineTrigger(val name: String) : DeterministicMatch
+    data class PlaybookTrigger(val idOrName: String) : DeterministicMatch
+    data object OpenTerminal : DeterministicMatch
     data class MoodSwitch(val moodName: String) : DeterministicMatch
     data object UndoRequest : DeterministicMatch
     data class InAppWindowRequest(
@@ -33,6 +35,8 @@ object DeterministicRouter {
     private val remindInRegex = Regex("""(?:recu[eé]rdame)\s+(.+?)\s+en\s+(\d{1,3})\s*(?:min|minutos?)""", RegexOption.IGNORE_CASE)
     private val noteRegex = Regex("""^(?:anota|apunta|guarda\s+nota)[:\s]+(.+)$""", RegexOption.IGNORE_CASE)
     private val typeSmartRegex = Regex("""^(?:escribe|teclea|redacta\s+y\s+escribe)[:\s]+(.+)$""", RegexOption.IGNORE_CASE)
+    private val shellCmdRegex = Regex("""^(?:ejecuta\s+en\s+(?:la\s+)?(?:consola|terminal|shell)|shell|comando)[:\s]+(.+)$""", RegexOption.IGNORE_CASE)
+    private val playbookRunRegex = Regex("""^(?:ejecuta|corre|inicia)\s+(?:el\s+)?playbook[:\s]+(.+)$""", RegexOption.IGNORE_CASE)
     private val weatherCityRegex = Regex("""(?:clima|tiempo)\s+(?:en|de)\s+([a-zA-ZáéíóúÁÉÍÓÚñÑ ]{2,40})""", RegexOption.IGNORE_CASE)
 
     private val openYtSearchPlayRegex = Regex(
@@ -142,6 +146,25 @@ object DeterministicRouter {
         }
         if (text.contains("bloquea pantalla") || text.contains("apaga pantalla")) {
             return DeterministicMatch.ToolRequest("press_nav_key", JSONObject().put("action", "lock").toString())
+        }
+        if (text == "abre terminal" || text == "abre consola" || text == "abre la consola" || text == "abre la terminal" || text == "consola" || text == "terminal") {
+            return DeterministicMatch.OpenTerminal
+        }
+        if (text.contains("estado de ubuntu") || text.contains("tienes ubuntu") || text.contains("estado de termux") || text.contains("tienes termux")) {
+            return DeterministicMatch.ToolRequest("ubuntu_status", JSONObject().put("generate_script", false).toString())
+        }
+        if (text.contains("prepara ubuntu") || text.contains("script de ubuntu") || text.contains("instalar ubuntu") || text.contains("configura ubuntu")) {
+            return DeterministicMatch.ToolRequest("ubuntu_status", JSONObject().put("generate_script", true).toString())
+        }
+        playbookRunRegex.find(original)?.let { m ->
+            val name = m.groupValues[1].trim()
+            if (name.isNotBlank()) return DeterministicMatch.PlaybookTrigger(name)
+        }
+        shellCmdRegex.find(original)?.let { m ->
+            val cmd = m.groupValues[1].trim()
+            if (cmd.isNotBlank()) {
+                return DeterministicMatch.ToolRequest("shell_exec", JSONObject().put("command", cmd).toString())
+            }
         }
         typeSmartRegex.find(original)?.let { m ->
             val content = m.groupValues[1].trim()

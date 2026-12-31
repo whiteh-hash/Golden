@@ -11,6 +11,7 @@
     <string name="onboarding_error_invalid_format">El token debe comenzar por sk-or- o contener al menos 20 caracteres.</string>
     <string name="onboarding_skip_limited">Continuar sin token</string>
     <string name="nav_command">Comando</string>
+    <string name="nav_terminal">Consola</string>
     <string name="nav_theater">Informe</string>
     <string name="nav_agenda">Agenda</string>
     <string name="nav_memory">Memoria</string>

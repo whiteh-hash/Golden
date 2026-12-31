@@ -36,6 +36,7 @@ import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.outlined.Bookmarks
 import androidx.compose.material.icons.outlined.CalendarMonth
@@ -44,6 +45,7 @@ import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.AlertDialog
@@ -101,6 +103,7 @@ import com.example.ui.screens.MemoryHubScreen
 import com.example.ui.screens.OnboardingTokenScreen
 import com.example.ui.screens.PrivilegesConsentScreen
 import com.example.ui.screens.SystemHubScreen
+import com.example.ui.screens.TerminalScreen
 import com.example.ui.windows.InAppWindowOverlay
 import com.example.ui.theme.AmberAttention
 import com.example.ui.theme.CapitainTheme
@@ -490,6 +493,26 @@ private fun CapitainRoot(
                                 onSaveReport = { viewModel.saveActiveReportToMemory() },
                                 onCloseReport = { viewModel.closeReport() }
                             )
+                            AppDestination.TERMINAL -> TerminalScreen(
+                                entries = uiState.terminalEntries,
+                                env = uiState.shellEnv,
+                                workspaceFiles = uiState.workspaceFiles,
+                                workspaceDir = uiState.workspaceDir,
+                                playbooks = uiState.playbooks,
+                                previewFileTitle = uiState.previewFileTitle,
+                                previewFileContent = uiState.previewFileContent,
+                                onRunCommand = { viewModel.runShellCommand(it) },
+                                onClearTerminal = { viewModel.clearTerminal() },
+                                onRefreshWorkspace = { viewModel.refreshShellWorkspace(it) },
+                                onOpenWorkspaceFile = { viewModel.openWorkspaceFilePreview(it) },
+                                onDismissFilePreview = { viewModel.dismissWorkspaceFilePreview() },
+                                onCreateWorkspaceFile = { path, body -> viewModel.createWorkspaceFile(path, body) },
+                                onDeleteWorkspaceFile = { viewModel.deleteWorkspaceFile(it) },
+                                onGenerateUbuntuScript = { viewModel.generateUbuntuSetupScript() },
+                                onOpenTermux = { viewModel.openTermuxCompanion() },
+                                onRunPlaybook = { viewModel.runPlaybook(it) },
+                                onCreatePlaybook = { id, name, desc, cmds -> viewModel.createPlaybook(id, name, desc, cmds) }
+                            )
                             AppDestination.AGENDA -> AgendaToolsScreen(
                                 weather = uiState.weather,
                                 weatherLoading = uiState.weatherLoading,
@@ -844,6 +867,7 @@ private fun ActionConfirmationDialog(
 @Composable
 private fun destinationLabel(dest: AppDestination): String = when (dest) {
     AppDestination.COMMAND -> stringResource(R.string.nav_command)
+    AppDestination.TERMINAL -> stringResource(R.string.nav_terminal)
     AppDestination.AGENDA -> stringResource(R.string.nav_agenda)
     AppDestination.MEMORY -> stringResource(R.string.nav_memory)
     AppDestination.PRIVILEGES -> stringResource(R.string.nav_privileges)
@@ -853,6 +877,7 @@ private fun destinationLabel(dest: AppDestination): String = when (dest) {
 
 private fun destinationIcon(dest: AppDestination, selected: Boolean) = when (dest) {
     AppDestination.COMMAND -> if (selected) Icons.Filled.GraphicEq else Icons.Outlined.GraphicEq
+    AppDestination.TERMINAL -> if (selected) Icons.Filled.Terminal else Icons.Outlined.Terminal
     AppDestination.AGENDA -> if (selected) Icons.Filled.CalendarMonth else Icons.Outlined.CalendarMonth
     AppDestination.MEMORY -> if (selected) Icons.Filled.Bookmarks else Icons.Outlined.Bookmarks
     AppDestination.PRIVILEGES -> if (selected) Icons.Filled.Shield else Icons.Outlined.Shield

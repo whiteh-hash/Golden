@@ -9,6 +9,8 @@ import android.provider.Settings
 import com.example.data.ActionUndoManager
 import com.example.data.CapitainRepository
 import com.example.scraper.WebScraperEngine
+import com.example.shell.PlaybookStep
+import com.example.shell.WorkspaceShellEngine
 import com.example.shizuku.ShizukuGateway
 import com.example.system.HumanTypingEngine
 import org.json.JSONArray
@@ -33,6 +35,7 @@ sealed interface ToolExecutionResult {
 class ToolBus(
     private val context: Context,
     private val shizuku: ShizukuGateway,
+    private val shell: WorkspaceShellEngine,
     private val scraper: WebScraperEngine,
     private val repository: CapitainRepository,
     private val deviceHandlers: DeviceToolHandlers,
@@ -120,6 +123,15 @@ class ToolBus(
             "reply_notification" -> deviceHandlers.handleReplyNotification(args, actor, modelUsed, confirmed)
             "read_clipboard" -> deviceHandlers.handleReadClipboard(actor, modelUsed)
             "write_clipboard" -> deviceHandlers.handleWriteClipboard(args, actor, modelUsed)
+            "shell_exec" -> handleShellExec(args, actor, modelUsed)
+            "workspace_list" -> handleWorkspaceList(args, actor, modelUsed)
+            "workspace_read" -> handleWorkspaceRead(args, actor, modelUsed)
+            "workspace_write" -> handleWorkspaceWrite(args, actor, modelUsed)
+            "workspace_search" -> handleWorkspaceSearch(args, actor, modelUsed)
+            "workspace_delete" -> handleWorkspaceDelete(args, actor, modelUsed)
+            "ubuntu_status" -> handleUbuntuStatus(args, actor, modelUsed)
+            "list_playbooks" -> handleListPlaybooks(actor, modelUsed)
+            "save_playbook" -> handleSavePlaybook(args, actor, modelUsed)
             "set_brightness" -> runPrivileged(toolName, argsJson, ConsentCategory.SYSTEM_SETTINGS, RiskLevel.LOW, actor, modelUsed, confirmed, "Ajustar brillo") {
                 val value = args.optInt("value", -1)
                 if (value !in 0..255) return@runPrivileged Result.failure(IllegalArgumentException("Valor fuera de rango 0..255"))
@@ -632,6 +644,170 @@ class ToolBus(
         undoManager.push("Restaurar volumen a $prevPct%", "set_volume", JSONObject().put("stream", safeStream).put("percent", prevPct).toString())
         repository.appendAudit(actor, "set_volume", "stream=$safeStream,percent=$pct", modelUsed, "STANDARD_API", "OK", "target=$target/$max")
         return ToolExecutionResult.Completed("Volumen ajustado a $pct%.", JSONObject().put("stream", safeStream).put("percent", pct).toString(), "STANDARD_API")
+    }
+
+    private suspend fun handleShellExec(args: JSONObject, actor: String, modelUsed: String): ToolExecutionResult {
+        val cmd = args.optString("command").trim()
+        if (cmd.isEmpty()) return ToolExecutionResult.Denied("Comando vacío.")
+        val allowShizuku = repository.isConsentAccepted(ConsentCategory.DIAGNOSTICS_CAPTURE.id)
+        val entry = shell.executeCommand(cmd, allowShizuku = allowShizuku, recordHistory = true)
+        val status = if (entry.isError) "ERROR" else "OK"
+        repository.appendAudit(actor, "shell_exec", cmd, modelUsed, entry.source, status, entry.output.take(180))
+        val payload = JSONObject()
+            .put("command", entry.command)
+            .put("source", entry.source)
+            .put("is_error", entry.isError)
+            .put("output", entry.output)
+            .put("duration_ms", entry.durationMs)
+            .toString()
+        return if (entry.isError) {
+            ToolExecutionResult.Denied(entry.output)
+        } else {
+            ToolExecutionResult.Completed(entry.output, payload, entry.source)
+        }
+    }
+
+    private suspend fun handleWorkspaceList(args: JSONObject, actor: String, modelUsed: String): ToolExecutionResult {
+        val path = args.optString("path")
+        val items = shell.listFiles(path)
+        val arr = JSONArray()
+        items.forEach {
+            arr.put(
+                JSONObject()
+                    .put("path", it.relativePath)
+                    .put("name", it.name)
+                    .put("is_dir", it.isDirectory)
+                    .put("size_bytes", it.sizeBytes)
+            )
+        }
+        val summary = if (items.isEmpty()) "El directorio está vacío." else items.joinToString("\n") {
+            if (it.isDirectory) "[DIR] ${it.relativePath}/" else "${it.relativePath} (${it.sizeBytes} B)"
+        }
+        repository.appendAudit(actor, "workspace_list", path, modelUsed, "WORKSPACE", "OK", "${items.size} items")
+        return ToolExecutionResult.Completed(summary, JSONObject().put("items", arr).toString(), "WORKSPACE")
+    }
+
+    private suspend fun handleWorkspaceRead(args: JSONObject, actor: String, modelUsed: String): ToolExecutionResult {
+        val path = args.optString("path")
+        return shell.readFile(path).fold(
+            onSuccess = { content ->
+                repository.appendAudit(actor, "workspace_read", path, modelUsed, "WORKSPACE", "OK", "${content.length} chars")
+                ToolExecutionResult.Completed(
+                    content.take(4000),
+                    JSONObject().put("path", path).put("content", content.take(6000)).toString(),
+                    "WORKSPACE"
+                )
+            },
+            onFailure = { err ->
+                val msg = err.message ?: "No se pudo leer el archivo."
+                repository.appendAudit(actor, "workspace_read", path, modelUsed, "WORKSPACE", "ERROR", msg)
+                ToolExecutionResult.Denied(msg)
+            }
+        )
+    }
+
+    private suspend fun handleWorkspaceWrite(args: JSONObject, actor: String, modelUsed: String): ToolExecutionResult {
+        val path = args.optString("path")
+        val content = args.optString("content")
+        val append = args.optBoolean("append", false)
+        return shell.writeFile(path, content, append).fold(
+            onSuccess = { msg ->
+                repository.appendAudit(actor, "workspace_write", path, modelUsed, "WORKSPACE", "OK", msg)
+                ToolExecutionResult.Completed(msg, JSONObject().put("path", path).put("message", msg).toString(), "WORKSPACE")
+            },
+            onFailure = { err ->
+                val msg = err.message ?: "No se pudo escribir el archivo."
+                repository.appendAudit(actor, "workspace_write", path, modelUsed, "WORKSPACE", "ERROR", msg)
+                ToolExecutionResult.Denied(msg)
+            }
+        )
+    }
+
+    private suspend fun handleWorkspaceSearch(args: JSONObject, actor: String, modelUsed: String): ToolExecutionResult {
+        val query = args.optString("query")
+        val path = args.optString("path")
+        val result = shell.searchFiles(query, path)
+        repository.appendAudit(actor, "workspace_search", "$query ($path)", modelUsed, "WORKSPACE", "OK", result.take(120))
+        return ToolExecutionResult.Completed(result, JSONObject().put("matches", result).toString(), "WORKSPACE")
+    }
+
+    private suspend fun handleWorkspaceDelete(args: JSONObject, actor: String, modelUsed: String): ToolExecutionResult {
+        val path = args.optString("path")
+        return shell.deletePath(path).fold(
+            onSuccess = { msg ->
+                repository.appendAudit(actor, "workspace_delete", path, modelUsed, "WORKSPACE", "OK", msg)
+                ToolExecutionResult.Completed(msg, JSONObject().put("message", msg).toString(), "WORKSPACE")
+            },
+            onFailure = { err ->
+                val msg = err.message ?: "No se pudo eliminar."
+                repository.appendAudit(actor, "workspace_delete", path, modelUsed, "WORKSPACE", "ERROR", msg)
+                ToolExecutionResult.Denied(msg)
+            }
+        )
+    }
+
+    private suspend fun handleUbuntuStatus(args: JSONObject, actor: String, modelUsed: String): ToolExecutionResult {
+        val gen = args.optBoolean("generate_script", false)
+        val cmd = if (gen) "ubuntu setup" else "ubuntu"
+        val entry = shell.executeCommand(cmd, allowShizuku = false, recordHistory = false)
+        repository.appendAudit(actor, "ubuntu_status", cmd, modelUsed, "UBUNTU-BRIDGE", "OK", entry.output.take(140))
+        return ToolExecutionResult.Completed(entry.output, JSONObject().put("report", entry.output).toString(), "UBUNTU-BRIDGE")
+    }
+
+    private suspend fun handleListPlaybooks(actor: String, modelUsed: String): ToolExecutionResult {
+        val list = shell.listPlaybooks()
+        val arr = JSONArray()
+        list.forEach {
+            arr.put(
+                JSONObject()
+                    .put("id", it.id)
+                    .put("name", it.name)
+                    .put("description", it.description)
+                    .put("steps_count", it.stepsCount)
+            )
+        }
+        val summary = if (list.isEmpty()) "No hay playbooks." else list.joinToString("\n") {
+            "- ${it.id}: ${it.name} (${it.stepsCount} pasos)"
+        }
+        repository.appendAudit(actor, "list_playbooks", "", modelUsed, "PLAYBOOK", "OK", "${list.size} playbooks")
+        return ToolExecutionResult.Completed(summary, JSONObject().put("playbooks", arr).toString(), "PLAYBOOK")
+    }
+
+    private suspend fun handleSavePlaybook(args: JSONObject, actor: String, modelUsed: String): ToolExecutionResult {
+        val id = args.optString("id")
+        val name = args.optString("name")
+        val description = args.optString("description")
+        val rawSteps = args.optString("steps_json")
+        val stepsArr = runCatching { JSONArray(rawSteps) }.getOrElse {
+            return ToolExecutionResult.Denied("steps_json inválido.")
+        }
+        val steps = buildList {
+            for (i in 0 until stepsArr.length()) {
+                val obj = stepsArr.optJSONObject(i) ?: continue
+                val cmd = obj.optString("command").trim()
+                if (cmd.isNotEmpty()) {
+                    add(
+                        PlaybookStep(
+                            kind = obj.optString("kind", "shell"),
+                            command = cmd,
+                            argsJson = obj.optString("args_json", "{}")
+                        )
+                    )
+                }
+            }
+        }
+        return shell.savePlaybook(id, name, description, steps).fold(
+            onSuccess = { saved ->
+                val msg = "Playbook '${saved.name}' guardado (${saved.stepsCount} pasos) en ${saved.filePath}."
+                repository.appendAudit(actor, "save_playbook", saved.id, modelUsed, "PLAYBOOK", "OK", msg)
+                ToolExecutionResult.Completed(msg, JSONObject().put("id", saved.id).put("path", saved.filePath).toString(), "PLAYBOOK")
+            },
+            onFailure = { err ->
+                val msg = err.message ?: "No se pudo guardar el playbook."
+                repository.appendAudit(actor, "save_playbook", id, modelUsed, "PLAYBOOK", "ERROR", msg)
+                ToolExecutionResult.Denied(msg)
+            }
+        )
     }
 
     private suspend fun runPrivileged(

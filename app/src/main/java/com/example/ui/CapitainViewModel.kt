@@ -32,6 +32,11 @@ import com.example.data.RoutineEntity
 import com.example.data.TaskEntity
 import com.example.data.UndoAction
 import com.example.scraper.YouTubeResolver
+import com.example.shell.PlaybookStep
+import com.example.shell.PlaybookSummary
+import com.example.shell.ShellEnvironmentSnapshot
+import com.example.shell.TerminalEntry
+import com.example.shell.WorkspaceFileItem
 import com.example.shizuku.ShizukuSnapshot
 import com.example.system.CalendarContactsEngine
 import com.example.system.CalendarEventItem
@@ -77,6 +82,7 @@ import org.json.JSONObject
 
 enum class AppDestination {
     COMMAND,
+    TERMINAL,
     AGENDA,
     MEMORY,
     PRIVILEGES,
@@ -119,7 +125,14 @@ data class CapitainUiState(
     val modelLatencyText: String = "",
     val updateResult: UpdateCheckResult? = null,
     val mood: CapitainMood = CapitainMood.NEUTRAL,
-    val manualMoodOverride: CapitainMood? = null
+    val manualMoodOverride: CapitainMood? = null,
+    val terminalEntries: List<TerminalEntry> = emptyList(),
+    val shellEnv: ShellEnvironmentSnapshot? = null,
+    val workspaceDir: String = "",
+    val workspaceFiles: List<WorkspaceFileItem> = emptyList(),
+    val playbooks: List<PlaybookSummary> = emptyList(),
+    val previewFileTitle: String? = null,
+    val previewFileContent: String? = null
 )
 
 class CapitainViewModel(application: Application) : AndroidViewModel(application) {
@@ -128,6 +141,7 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
     private val repository = app.repository
     private val undoManager = app.undoManager
     private val shizuku = app.shizukuGateway
+    private val shell = app.shellEngine
     private val scraper = app.scraperEngine
     private val openRouter = app.openRouterClient
     private val sensorsEngine = app.sensorsEngine
@@ -298,6 +312,9 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
             voice.refreshVoices()
             refreshDiagnostics()
         }
+        if (destination == AppDestination.TERMINAL) {
+            refreshShellWorkspace(_uiState.value.workspaceDir)
+        }
     }
 
     fun openTokenModal(show: Boolean) {
@@ -431,6 +448,15 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
                     val found = routines.value.firstOrNull { it.name.equals(localMatch.name, ignoreCase = true) }
                         ?: repository.getAllRoutines().firstOrNull { it.name.equals(localMatch.name, ignoreCase = true) }
                     if (found != null) runRoutine(found) else speakReply("No encontré la rutina ${localMatch.name}, jefe.", actor)
+                    return@launch
+                }
+                is DeterministicMatch.OpenTerminal -> {
+                    navigate(AppDestination.TERMINAL)
+                    speakReply("Consola abierta, jefe.", actor)
+                    return@launch
+                }
+                is DeterministicMatch.PlaybookTrigger -> {
+                    runPlaybook(localMatch.idOrName, actor)
                     return@launch
                 }
                 is DeterministicMatch.InAppWindowRequest -> {
@@ -872,6 +898,151 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
             }
             _uiState.value = _uiState.value.copy(statusMessage = "Rutina ejecutada: ${routine.name}")
             speakReply("Rutina ${routine.name} completada, jefe.")
+        }
+    }
+
+    fun refreshShellWorkspace(dir: String = _uiState.value.workspaceDir) {
+        viewModelScope.launch {
+            val env = shell.getEnvironmentSnapshot()
+            val files = shell.listFiles(dir)
+            val playbooks = shell.listPlaybooks()
+            _uiState.value = _uiState.value.copy(
+                shellEnv = env,
+                workspaceDir = dir,
+                workspaceFiles = files,
+                playbooks = playbooks
+            )
+        }
+    }
+
+    fun runShellCommand(rawCommand: String) {
+        val clean = rawCommand.trim()
+        if (clean.equals("clear", ignoreCase = true)) {
+            clearTerminal()
+            return
+        }
+        viewModelScope.launch {
+            val allowShizuku = repository.isConsentAccepted(ConsentCategory.DIAGNOSTICS_CAPTURE.id)
+            val entry = shell.executeCommand(clean, allowShizuku = allowShizuku, recordHistory = true)
+            if (entry.source == "CLEAR") {
+                clearTerminal()
+                return@launch
+            }
+            val next = (_uiState.value.terminalEntries + entry).takeLast(80)
+            _uiState.value = _uiState.value.copy(terminalEntries = next)
+            repository.appendAudit("TERMINAL", "shell_exec", clean, "shell", entry.source, if (entry.isError) "ERROR" else "OK", entry.output.take(160))
+            refreshShellWorkspace(_uiState.value.workspaceDir)
+        }
+    }
+
+    fun clearTerminal() {
+        _uiState.value = _uiState.value.copy(terminalEntries = emptyList())
+    }
+
+    fun openWorkspaceFilePreview(relativePath: String) {
+        viewModelScope.launch {
+            shell.readFile(relativePath).fold(
+                onSuccess = { content ->
+                    _uiState.value = _uiState.value.copy(previewFileTitle = relativePath, previewFileContent = content)
+                },
+                onFailure = { err ->
+                    _uiState.value = _uiState.value.copy(statusMessage = err.message ?: "No se pudo abrir archivo.")
+                }
+            )
+        }
+    }
+
+    fun dismissWorkspaceFilePreview() {
+        _uiState.value = _uiState.value.copy(previewFileTitle = null, previewFileContent = null)
+    }
+
+    fun createWorkspaceFile(relativePath: String, content: String) {
+        viewModelScope.launch {
+            shell.writeFile(relativePath, content, append = false).fold(
+                onSuccess = { msg ->
+                    _uiState.value = _uiState.value.copy(statusMessage = msg)
+                    refreshShellWorkspace(_uiState.value.workspaceDir)
+                },
+                onFailure = { err ->
+                    _uiState.value = _uiState.value.copy(statusMessage = err.message ?: "No se pudo crear el archivo.")
+                }
+            )
+        }
+    }
+
+    fun deleteWorkspaceFile(relativePath: String) {
+        viewModelScope.launch {
+            shell.deletePath(relativePath).fold(
+                onSuccess = { msg ->
+                    _uiState.value = _uiState.value.copy(statusMessage = msg)
+                    refreshShellWorkspace(_uiState.value.workspaceDir)
+                },
+                onFailure = { err ->
+                    _uiState.value = _uiState.value.copy(statusMessage = err.message ?: "No se pudo eliminar.")
+                }
+            )
+        }
+    }
+
+    fun generateUbuntuSetupScript() {
+        runShellCommand("ubuntu setup")
+    }
+
+    fun openTermuxCompanion() {
+        shell.openTermuxIfInstalled().onFailure { err ->
+            _uiState.value = _uiState.value.copy(statusMessage = err.message ?: "Termux no está instalado.")
+        }
+    }
+
+    fun createPlaybook(id: String, name: String, description: String, commandsText: String) {
+        val lines = commandsText.lines().map { it.trim() }.filter { it.isNotEmpty() }.take(12)
+        val steps = lines.map { PlaybookStep(kind = "shell", command = it) }
+        viewModelScope.launch {
+            shell.savePlaybook(id, name, description, steps).fold(
+                onSuccess = { saved ->
+                    _uiState.value = _uiState.value.copy(statusMessage = "Playbook guardado: ${saved.name}")
+                    refreshShellWorkspace(_uiState.value.workspaceDir)
+                },
+                onFailure = { err ->
+                    _uiState.value = _uiState.value.copy(statusMessage = err.message ?: "No se pudo guardar el playbook.")
+                }
+            )
+        }
+    }
+
+    fun runPlaybook(idOrName: String, actor: String = "PLAYBOOK") {
+        viewModelScope.launch {
+            val loaded = shell.loadPlaybookSteps(idOrName)
+            if (loaded == null) {
+                val msg = "No encontré el playbook '$idOrName'."
+                _uiState.value = _uiState.value.copy(statusMessage = msg)
+                if (actor == "VOICE") speakReply(msg, actor)
+                return@launch
+            }
+            val (meta, steps) = loaded
+            val allowShizuku = repository.isConsentAccepted(ConsentCategory.DIAGNOSTICS_CAPTURE.id)
+            val newEntries = mutableListOf<TerminalEntry>()
+            for (step in steps) {
+                if (step.kind.equals("tool", ignoreCase = true)) {
+                    val res = toolBus.execute(step.command, step.argsJson, actor, "playbook", confirmed = false)
+                    val (out, isErr) = when (res) {
+                        is ToolExecutionResult.Completed -> res.summary to false
+                        is ToolExecutionResult.Denied -> res.reason to true
+                        is ToolExecutionResult.NeedsConfirmation -> "Requiere confirmación: ${res.request.title}" to false
+                    }
+                    newEntries.add(TerminalEntry(System.nanoTime(), "${meta.id} > ${step.command}", out, "PLAYBOOK", isErr, 1L))
+                } else {
+                    val entry = shell.executeCommand(step.command, allowShizuku = allowShizuku, recordHistory = false)
+                    newEntries.add(entry.copy(command = "${meta.id} > ${entry.command}"))
+                }
+            }
+            val merged = (_uiState.value.terminalEntries + newEntries).takeLast(80)
+            _uiState.value = _uiState.value.copy(
+                terminalEntries = merged,
+                statusMessage = "Playbook ejecutado: ${meta.name} (${steps.size} pasos)"
+            )
+            refreshShellWorkspace(_uiState.value.workspaceDir)
+            if (actor == "VOICE") speakReply("Playbook ${meta.name} completado con ${steps.size} pasos, jefe.", actor)
         }
     }
 
