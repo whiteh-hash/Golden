@@ -842,6 +842,9 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun mediaAction(action: String) {
+        if (action == "next" || action == "previous" || action == "stop" || action == "toggle") {
+            voice.stopSpeaking()
+        }
         val key = when (action) {
             "next" -> KeyEvent.KEYCODE_MEDIA_NEXT
             "previous" -> KeyEvent.KEYCODE_MEDIA_PREVIOUS
@@ -855,6 +858,7 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun playLocalAudioUri(uri: Uri) {
+        voice.stopSpeaking()
         mediaEngine.playAudioUri(uri).fold(
             onSuccess = { _uiState.value = _uiState.value.copy(statusMessage = it) },
             onFailure = { _uiState.value = _uiState.value.copy(statusMessage = it.message ?: "No se pudo reproducir.") }
@@ -1114,6 +1118,7 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun playPodcastEpisode(ep: PodcastEpisode) {
+        voice.stopSpeaking()
         mediaEngine.playAudioUri(Uri.parse(ep.audioUrl)).fold(
             onSuccess = { _uiState.value = _uiState.value.copy(statusMessage = "Reproduciendo: ${ep.title.take(36)}") },
             onFailure = { _uiState.value = _uiState.value.copy(statusMessage = it.message ?: "Error al reproducir episodio.") }
