@@ -735,7 +735,7 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
         when (result) {
             is ToolExecutionResult.Completed -> {
                 repository.addEpisode(input, result.summary, "local-rules")
-                _uiState.value = _uiState.value.copy(presenceMode = PresenceMode.IDLE, statusMessage = result.summary)
+                _uiState.value = _uiState.value.copy(presenceMode = PresenceMode.IDLE)
                 speakReply(result.summary, actor)
             }
             is ToolExecutionResult.Denied -> {
@@ -787,6 +787,39 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
                     "close" -> closeWindow(target.id)
                     "minimize" -> if (!target.isMinimized) toggleMinimizeWindow(target.id)
                     "maximize" -> if (!target.isMaximized) toggleMaximizeWindow(target.id)
+                    "size_large" -> {
+                        windowZCounter += 1
+                        _uiState.value = _uiState.value.copy(
+                            floatingWindows = list.map {
+                                if (it.id == target.id) {
+                                    it.copy(isMinimized = false, isMaximized = false, widthDp = 368f, heightDp = 500f, xDp = 12f, yDp = 40f, zIndex = windowZCounter)
+                                } else it
+                            }
+                        )
+                        speakReply("Ventana ampliada, jefe.")
+                    }
+                    "size_medium" -> {
+                        windowZCounter += 1
+                        _uiState.value = _uiState.value.copy(
+                            floatingWindows = list.map {
+                                if (it.id == target.id) {
+                                    it.copy(isMinimized = false, isMaximized = false, widthDp = 340f, heightDp = 310f, zIndex = windowZCounter)
+                                } else it
+                            }
+                        )
+                        speakReply("Ventana en tamaño medio, jefe.")
+                    }
+                    "size_small" -> {
+                        windowZCounter += 1
+                        _uiState.value = _uiState.value.copy(
+                            floatingWindows = list.map {
+                                if (it.id == target.id) {
+                                    it.copy(isMinimized = false, isMaximized = false, widthDp = 248f, heightDp = 186f, zIndex = windowZCounter)
+                                } else it
+                            }
+                        )
+                        speakReply("Ventana reducida, jefe.")
+                    }
                 }
             }
         }
@@ -803,10 +836,9 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun toggleTorch() {
-        sensorsEngine.toggleTorch().fold(
-            onSuccess = { _uiState.value = _uiState.value.copy(statusMessage = it) },
-            onFailure = { _uiState.value = _uiState.value.copy(statusMessage = it.message ?: "Error con linterna.") }
-        )
+        sensorsEngine.toggleTorch().onFailure {
+            _uiState.value = _uiState.value.copy(statusMessage = it.message ?: "Error con linterna.")
+        }
     }
 
     fun mediaAction(action: String) {
@@ -819,7 +851,7 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
             }
             else -> KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
         }
-        mediaEngine.sendMediaKey(key).onSuccess { _uiState.value = _uiState.value.copy(statusMessage = it) }
+        mediaEngine.sendMediaKey(key)
     }
 
     fun playLocalAudioUri(uri: Uri) {
@@ -866,7 +898,6 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
             val code = if (due > 0L) (System.currentTimeMillis() % 1_000_000L).toInt() + 2000 else 0
             repository.addTask(title, due, code)
             if (due > 0L) ReminderScheduler.schedule(app, title, due, code)
-            _uiState.value = _uiState.value.copy(statusMessage = "Tarea guardada.")
         }
     }
 
@@ -896,7 +927,6 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
                     }
                 }
             }
-            _uiState.value = _uiState.value.copy(statusMessage = "Rutina ejecutada: ${routine.name}")
             speakReply("Rutina ${routine.name} completada, jefe.")
         }
     }
@@ -959,8 +989,7 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
     fun createWorkspaceFile(relativePath: String, content: String) {
         viewModelScope.launch {
             shell.writeFile(relativePath, content, append = false).fold(
-                onSuccess = { msg ->
-                    _uiState.value = _uiState.value.copy(statusMessage = msg)
+                onSuccess = {
                     refreshShellWorkspace(_uiState.value.workspaceDir)
                 },
                 onFailure = { err ->
@@ -973,8 +1002,7 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
     fun deleteWorkspaceFile(relativePath: String) {
         viewModelScope.launch {
             shell.deletePath(relativePath).fold(
-                onSuccess = { msg ->
-                    _uiState.value = _uiState.value.copy(statusMessage = msg)
+                onSuccess = {
                     refreshShellWorkspace(_uiState.value.workspaceDir)
                 },
                 onFailure = { err ->
@@ -999,8 +1027,7 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
         val steps = lines.map { PlaybookStep(kind = "shell", command = it) }
         viewModelScope.launch {
             shell.savePlaybook(id, name, description, steps).fold(
-                onSuccess = { saved ->
-                    _uiState.value = _uiState.value.copy(statusMessage = "Playbook guardado: ${saved.name}")
+                onSuccess = {
                     refreshShellWorkspace(_uiState.value.workspaceDir)
                 },
                 onFailure = { err ->
@@ -1037,10 +1064,7 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
                 }
             }
             val merged = (_uiState.value.terminalEntries + newEntries).takeLast(80)
-            _uiState.value = _uiState.value.copy(
-                terminalEntries = merged,
-                statusMessage = "Playbook ejecutado: ${meta.name} (${steps.size} pasos)"
-            )
+            _uiState.value = _uiState.value.copy(terminalEntries = merged)
             refreshShellWorkspace(_uiState.value.workspaceDir)
             if (actor == "VOICE") speakReply("Playbook ${meta.name} completado con ${steps.size} pasos, jefe.", actor)
         }
@@ -1119,7 +1143,6 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
     fun saveBookmark(title: String, url: String, kind: String) {
         viewModelScope.launch {
             repository.addBookmark(title, url, kind)
-            _uiState.value = _uiState.value.copy(statusMessage = "Marcador guardado.")
         }
     }
 
@@ -1130,7 +1153,6 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
     fun addToMediaQueue(title: String, url: String) {
         viewModelScope.launch {
             repository.addToMediaQueue(title, url)
-            _uiState.value = _uiState.value.copy(statusMessage = "Añadido a la cola multimedia.")
         }
     }
 
@@ -1326,7 +1348,6 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
             val body = report.panels.joinToString("\n\n") { "${it.headline}: ${it.body}" }
             val sources = report.panels.filter { it.referenceUrl.isNotBlank() }.map { it.headline to it.referenceUrl }
             repository.addEpisode("Informe guardado: ${report.title}", body, report.modelUsed, sources)
-            _uiState.value = _uiState.value.copy(statusMessage = "Informe guardado en memoria local.")
         }
     }
 

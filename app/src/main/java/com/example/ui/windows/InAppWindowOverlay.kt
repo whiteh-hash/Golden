@@ -50,6 +50,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.outlined.AspectRatio
 import androidx.compose.material.icons.outlined.BookmarkAdd
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CloseFullscreen
@@ -91,10 +92,12 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.ui.theme.CyanDeepContainer
 import com.example.ui.theme.CyanPresence
@@ -501,11 +504,12 @@ private fun FloatingDesktopWindow(
     var showAddressBar by remember(window.id) { mutableStateOf(false) }
     var addressDraft by remember(window.id, window.url) { mutableStateOf(window.url) }
     var resizeTrigger by remember(window.id) { mutableIntStateOf(0) }
+    var isResizing by remember(window.id) { mutableStateOf(false) }
 
-    val minW = 240f
-    val minH = 190f
-    val maxW = (containerWidthDp - 16f).coerceAtLeast(minW)
-    val maxH = (containerHeightDp - 84f).coerceAtLeast(minH)
+    val minW = 210f
+    val minH = 160f
+    val maxW = (containerWidthDp - 12f).coerceAtLeast(minW)
+    val maxH = (containerHeightDp - 78f).coerceAtLeast(minH)
 
     val effW = if (window.isMaximized) (containerWidthDp - 16f).coerceAtLeast(minW) else liveW.coerceIn(minW, maxW)
     val effH = if (window.isMaximized) (containerHeightDp - 92f).coerceAtLeast(minH) else liveH.coerceIn(minH, maxH)
@@ -595,6 +599,27 @@ private fun FloatingDesktopWindow(
                     )
                     IconButton(onClick = { onFocus(); if (webView?.canGoBack() == true) webView.goBack() }) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Atrás", tint = TitaniumSecondary, modifier = Modifier.size(18.dp))
+                    }
+                    IconButton(
+                        onClick = {
+                            onFocus()
+                            if (window.isMaximized) {
+                                onMaximize()
+                            } else {
+                                val nextPreset = when {
+                                    effH < maxH * 0.48f -> (maxW * 0.94f) to (maxH * 0.56f)
+                                    effH < maxH * 0.72f -> maxW to (maxH * 0.80f)
+                                    else -> (maxW * 0.78f).coerceAtLeast(minW) to (maxH * 0.34f).coerceAtLeast(minH)
+                                }
+                                liveW = nextPreset.first.coerceIn(minW, maxW)
+                                liveH = nextPreset.second.coerceIn(minH, maxH)
+                                onResize(liveW, liveH)
+                                resizeTrigger++
+                            }
+                        },
+                        modifier = Modifier.testTag("window_cycle_size_${window.id}")
+                    ) {
+                        Icon(Icons.Outlined.AspectRatio, contentDescription = "Cambiar tamaño", tint = CyanPresence, modifier = Modifier.size(17.dp))
                     }
                     IconButton(onClick = onMinimize) {
                         Icon(Icons.Outlined.Remove, contentDescription = "Minimizar", tint = TitaniumSecondary, modifier = Modifier.size(18.dp))
@@ -736,47 +761,162 @@ private fun FloatingDesktopWindow(
                                 .clipToBounds()
                         )
                     }
+                }
 
-                    if (!window.isMaximized) {
+                if (!window.isMaximized) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(22.dp)
+                            .background(ObsidianElevated.copy(alpha = 0.96f))
+                            .pointerInput(window.id, containerWidthDp, containerHeightDp) {
+                                detectDragGestures(
+                                    onDragStart = {
+                                        onFocus()
+                                        isResizing = true
+                                    },
+                                    onDragEnd = {
+                                        isResizing = false
+                                        onResize(liveW, liveH)
+                                        resizeTrigger++
+                                    },
+                                    onDragCancel = {
+                                        isResizing = false
+                                        onResize(liveW, liveH)
+                                        resizeTrigger++
+                                    },
+                                    onDrag = { change, dragAmount ->
+                                        change.consume()
+                                        val dh = dragAmount.y / density.density
+                                        liveH = (liveH + dh).coerceIn(minH, maxH)
+                                    }
+                                )
+                            }
+                            .testTag("window_resize_bar_${window.id}"),
+                        contentAlignment = Alignment.Center
+                    ) {
                         Box(
                             modifier = Modifier
-                                .align(Alignment.BottomEnd)
-                                .minimumInteractiveComponentSize()
-                                .size(34.dp)
-                                .pointerInput(window.id, containerWidthDp, containerHeightDp) {
-                                    detectDragGestures(
-                                        onDragStart = { onFocus() },
-                                        onDragEnd = {
-                                            onResize(liveW, liveH)
-                                            resizeTrigger++
-                                        },
-                                        onDrag = { change, dragAmount ->
-                                            change.consume()
-                                            val dw = dragAmount.x / density.density
-                                            val dh = dragAmount.y / density.density
-                                            liveW = (liveW + dw).coerceIn(minW, maxW)
-                                            liveH = (liveH + dh).coerceIn(minH, maxH)
-                                        }
-                                    )
-                                },
-                            contentAlignment = Alignment.BottomEnd
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .padding(6.dp)
-                                    .size(12.dp)
-                                    .background(CyanPresence.copy(alpha = 0.85f), RoundedCornerShape(3.dp))
-                            )
-                        }
+                                .width(56.dp)
+                                .height(4.dp)
+                                .background(
+                                    if (isResizing) CyanPresence else TitaniumSecondary.copy(alpha = 0.5f),
+                                    RoundedCornerShape(2.dp)
+                                )
+                        )
                     }
+                }
+            }
+
+            if (isResizing) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = Color(0xD9050B14),
+                    border = BorderStroke(1.dp, CyanPresence),
+                    modifier = Modifier.align(Alignment.Center)
+                ) {
+                    Text(
+                        text = "${effW.roundToInt()} x ${effH.roundToInt()}",
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 12.sp,
+                        color = CyanPresence,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                    )
                 }
             }
 
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .border(borderWidth, borderColor, windowShape)
+                    .border(if (isResizing) 2.2.dp else borderWidth, if (isResizing) CyanPresence else borderColor, windowShape)
             )
+
+            if (!window.isMaximized) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .size(48.dp)
+                        .pointerInput(window.id, containerWidthDp, containerHeightDp) {
+                            detectDragGestures(
+                                onDragStart = {
+                                    onFocus()
+                                    isResizing = true
+                                },
+                                onDragEnd = {
+                                    isResizing = false
+                                    onResize(liveW, liveH)
+                                    resizeTrigger++
+                                },
+                                onDragCancel = {
+                                    isResizing = false
+                                    onResize(liveW, liveH)
+                                    resizeTrigger++
+                                },
+                                onDrag = { change, dragAmount ->
+                                    change.consume()
+                                    val dw = dragAmount.x / density.density
+                                    val dh = dragAmount.y / density.density
+                                    liveW = (liveW + dw).coerceIn(minW, maxW)
+                                    liveH = (liveH + dh).coerceIn(minH, maxH)
+                                }
+                            )
+                        }
+                        .testTag("window_resize_se_${window.id}"),
+                    contentAlignment = Alignment.BottomEnd
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .padding(end = 6.dp, bottom = 6.dp)
+                            .size(16.dp)
+                            .border(2.2.dp, if (isResizing) Color.White else CyanPresence, RoundedCornerShape(bottomEnd = 6.dp))
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .size(48.dp)
+                        .pointerInput(window.id, containerWidthDp, containerHeightDp) {
+                            detectDragGestures(
+                                onDragStart = {
+                                    onFocus()
+                                    isResizing = true
+                                },
+                                onDragEnd = {
+                                    isResizing = false
+                                    onMove(liveX, liveY)
+                                    onResize(liveW, liveH)
+                                    resizeTrigger++
+                                },
+                                onDragCancel = {
+                                    isResizing = false
+                                    onMove(liveX, liveY)
+                                    onResize(liveW, liveH)
+                                    resizeTrigger++
+                                },
+                                onDrag = { change, dragAmount ->
+                                    change.consume()
+                                    val dx = dragAmount.x / density.density
+                                    val dh = dragAmount.y / density.density
+                                    val nextW = (liveW - dx).coerceIn(minW, maxW)
+                                    val actualDelta = liveW - nextW
+                                    liveX = (liveX + actualDelta).coerceIn(6f, (containerWidthDp - nextW - 6f).coerceAtLeast(6f))
+                                    liveW = nextW
+                                    liveH = (liveH + dh).coerceIn(minH, maxH)
+                                }
+                            )
+                        }
+                        .testTag("window_resize_sw_${window.id}"),
+                    contentAlignment = Alignment.BottomStart
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .padding(start = 6.dp, bottom = 6.dp)
+                            .size(16.dp)
+                            .border(2.2.dp, if (isResizing) Color.White else CyanPresence.copy(alpha = 0.72f), RoundedCornerShape(bottomStart = 6.dp))
+                    )
+                }
+            }
         }
     }
 }
@@ -879,15 +1019,5 @@ private fun createConfiguredWebView(
                 }
             }
         }
-    }.getOrElse {
-        runCatching {
-            val tv = TextView(context).apply {
-                text = "WebView no disponible en este momento."
-                setTextColor(android.graphics.Color.WHITE)
-                gravity = Gravity.CENTER
-            }
-            tv.visibility = View.VISIBLE
-        }
-        null
-    }
+    }.getOrNull()
 }

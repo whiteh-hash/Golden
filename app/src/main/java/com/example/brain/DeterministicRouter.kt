@@ -90,6 +90,15 @@ object DeterministicRouter {
         if (text.contains("divide pantalla") || text.contains("mosaico")) {
             return DeterministicMatch.WindowCommand("tile")
         }
+        if (text.contains("agranda ventana") || text.contains("ventana grande") || text.contains("haz más grande la ventana") || text.contains("haz mas grande la ventana")) {
+            return DeterministicMatch.WindowCommand("size_large")
+        }
+        if (text.contains("achica ventana") || text.contains("ventana pequeña") || text.contains("ventana pequena") || text.contains("haz más pequeña la ventana") || text.contains("haz mas pequena la ventana")) {
+            return DeterministicMatch.WindowCommand("size_small")
+        }
+        if (text.contains("ventana mediana") || text.contains("tamaño medio") || text.contains("tamano medio")) {
+            return DeterministicMatch.WindowCommand("size_medium")
+        }
         if (text.contains("cierra todas las ventanas") || text == "cierra ventanas") {
             return DeterministicMatch.WindowCommand("close_all")
         }

@@ -5,7 +5,12 @@ import android.net.Uri
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -80,7 +85,9 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -94,6 +101,7 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.shizuku.ShizukuSnapshot
 import com.example.ui.CapitainUiState
+import com.example.ui.presence.AmbientSpaceBackdrop
 import com.example.ui.presence.PresenceOrb
 import com.example.ui.presence.VoiceWaveformBar
 import com.example.ui.state.AuraPhase
@@ -168,27 +176,25 @@ fun CommandScreen(
         else -> stringResource(R.string.stage_ready_prompt)
     }
 
+    val haptic = LocalHapticFeedback.current
+    val moodAccent = Color(uiState.mood.accentHex)
+
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(
-                        Color(0xFF04070D),
-                        Color(0xFF050B14),
-                        Color(0xFF071220),
-                        Color(0xFF04070D)
-                    )
-                )
-            )
             .imePadding()
     ) {
         val compactHeight = maxHeight < 640.dp
         val orbDiameter = when {
-            compactHeight -> 196.dp
-            maxWidth >= 600.dp -> 290.dp
-            else -> 266.dp
+            compactHeight -> 208.dp
+            maxWidth >= 600.dp -> 304.dp
+            else -> 282.dp
         }
+
+        AmbientSpaceBackdrop(
+            accentColor = moodAccent,
+            reducedMotion = uiState.reducedMotion
+        )
 
         Column(
             modifier = Modifier.fillMaxSize(),
@@ -201,14 +207,12 @@ fun CommandScreen(
 
             Spacer(modifier = Modifier.height(if (compactHeight || reportActive) 4.dp else 12.dp))
 
-            val moodAccent = Color(uiState.mood.accentHex)
             LiveStatusPill(
                 mode = uiState.presenceMode,
-                moodLabel = uiState.mood.label,
                 moodColor = moodAccent,
                 hasToken = uiState.hasToken,
-                modelName = uiState.activeModel,
                 onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     if (shizukuSnapshot.isConnected || uiState.hasToken) {
                         onOpenSystemBriefing()
                     } else {
@@ -241,10 +245,15 @@ fun CommandScreen(
                         },
                         amplitude = amplitude,
                         reducedMotion = uiState.reducedMotion,
-                        onClick = { if (!reportActive) onToggleVoice() },
+                        onClick = {
+                            if (!reportActive) {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onToggleVoice()
+                            }
+                        },
                         orbSize = orbDiameter,
                         showFloorReflection = !compactHeight && !reportActive,
-                        forceVisible = reportActive || uiState.presenceMode == PresenceMode.WORKING,
+                        forceVisible = true,
                         moodColor = moodAccent
                     )
                 }
@@ -258,6 +267,8 @@ fun CommandScreen(
                     ReportTheaterScreen(
                         session = activeReport,
                         activeSpokenSegment = activeSpokenSegment,
+                        amplitude = amplitude,
+                        accentColor = moodAccent,
                         onSelectIndex = onSelectReportIndex,
                         onRepeat = onRepeatReport,
                         onTogglePlainText = onToggleReportPlainText,
@@ -269,27 +280,29 @@ fun CommandScreen(
                 }
 
                 if (!reportActive && uiState.presenceMode == PresenceMode.WORKING && uiState.streamingDraft.isNotBlank()) {
-                    Surface(
-                        shape = RoundedCornerShape(18.dp),
-                        color = ObsidianSurface.copy(alpha = 0.88f),
-                        border = BorderStroke(1.dp, CyanPresence.copy(alpha = 0.42f)),
+                    Box(
                         modifier = Modifier
-                            .padding(horizontal = 20.dp)
-                            .widthIn(max = 620.dp)
+                            .align(Alignment.BottomCenter)
+                            .padding(horizontal = 24.dp, vertical = 14.dp)
+                            .widthIn(max = 580.dp)
                             .fillMaxWidth()
+                            .background(
+                                Brush.verticalGradient(
+                                    colors = listOf(Color.Transparent, ObsidianVoid.copy(alpha = 0.72f), ObsidianVoid.copy(alpha = 0.88f))
+                                ),
+                                RoundedCornerShape(16.dp)
+                            )
+                            .padding(horizontal = 16.dp, vertical = 12.dp)
                     ) {
-                        LazyColumn(
-                            contentPadding = PaddingValues(18.dp),
-                            modifier = Modifier.height(220.dp)
-                        ) {
-                            item {
-                                Text(
-                                    text = uiState.streamingDraft,
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    color = TitaniumPrimary
-                                )
-                            }
-                        }
+                        Text(
+                            text = uiState.streamingDraft.takeLast(240),
+                            style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 23.sp),
+                            color = TitaniumPrimary,
+                            textAlign = TextAlign.Center,
+                            maxLines = 4,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.fillMaxWidth()
+                        )
                     }
                 }
             }
@@ -475,26 +488,31 @@ fun CommandScreen(
                 }
             }
 
-            QuickCommandBar(
-                text = inputText,
-                onTextChange = { inputText = it },
-                onOpenHistory = { consoleOpen = !consoleOpen },
-                onSend = {
-                    val clean = inputText.trim()
-                    if (clean.isNotEmpty()) {
-                        onSubmitPrompt(clean)
-                        inputText = ""
-                        consoleOpen = false
-                    }
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .widthIn(max = 600.dp)
-                    .padding(horizontal = 16.dp, vertical = 6.dp)
-            )
+            AnimatedVisibility(visible = consoleOpen) {
+                QuickCommandBar(
+                    text = inputText,
+                    onTextChange = { inputText = it },
+                    onOpenHistory = { consoleOpen = !consoleOpen },
+                    onSend = {
+                        val clean = inputText.trim()
+                        if (clean.isNotEmpty()) {
+                            onSubmitPrompt(clean)
+                            inputText = ""
+                            consoleOpen = false
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = 600.dp)
+                        .padding(horizontal = 16.dp, vertical = 6.dp)
+                )
+            }
 
             CurvedConsoleBezel(
-                onClick = { consoleOpen = !consoleOpen },
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    consoleOpen = !consoleOpen
+                },
                 modifier = Modifier
                     .fillMaxWidth()
                     .windowInsetsPadding(WindowInsets.navigationBars)
@@ -561,18 +579,42 @@ private fun ReferenceTopBar(
             )
         }
 
+        val shimmer = rememberInfiniteTransition(label = "brand_shimmer")
+        val sweep by shimmer.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 4200, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "brand_sweep"
+        )
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier
                 .weight(1f)
                 .drawBehind {
+                    val startX = size.width * 0.12f
+                    val endX = size.width * 0.88f
+                    val y = size.height * 0.58f
                     drawLine(
                         brush = Brush.horizontalGradient(
-                            colors = listOf(Color.Transparent, CyanPresence.copy(alpha = 0.5f), Color.Transparent)
+                            colors = listOf(Color.Transparent, CyanPresence.copy(alpha = 0.35f), Color.Transparent)
                         ),
-                        start = Offset(size.width * 0.12f, size.height * 0.58f),
-                        end = Offset(size.width * 0.88f, size.height * 0.58f),
+                        start = Offset(startX, y),
+                        end = Offset(endX, y),
                         strokeWidth = 1.dp.toPx()
+                    )
+                    val glintX = startX + (endX - startX) * sweep
+                    drawLine(
+                        brush = Brush.horizontalGradient(
+                            colors = listOf(Color.Transparent, Color.White.copy(alpha = 0.85f), Color.Transparent),
+                            startX = glintX - 28.dp.toPx(),
+                            endX = glintX + 28.dp.toPx()
+                        ),
+                        start = Offset((glintX - 28.dp.toPx()).coerceAtLeast(startX), y),
+                        end = Offset((glintX + 28.dp.toPx()).coerceAtMost(endX), y),
+                        strokeWidth = 1.6.dp.toPx()
                     )
                 }
         ) {
@@ -618,10 +660,8 @@ private fun ReferenceTopBar(
 @Composable
 private fun LiveStatusPill(
     mode: PresenceMode,
-    moodLabel: String,
     moodColor: Color,
     hasToken: Boolean,
-    modelName: String,
     onClick: () -> Unit
 ) {
     val label = when (mode) {
@@ -642,47 +682,36 @@ private fun LiveStatusPill(
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(50),
-        color = Color(0xFF07131F).copy(alpha = 0.85f),
-        border = BorderStroke(1.2.dp, accent.copy(alpha = 0.85f)),
+        color = Color(0xFF07131F).copy(alpha = 0.78f),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.72f)),
         modifier = Modifier.testTag("live_status_pill")
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp),
+            modifier = Modifier.padding(horizontal = 18.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Canvas(modifier = Modifier.size(14.dp)) {
+            Canvas(modifier = Modifier.size(12.dp)) {
                 val c = Offset(size.width / 2f, size.height / 2f)
                 drawCircle(
                     brush = Brush.radialGradient(
-                        colors = listOf(Color.White, accent, accent.copy(alpha = 0.1f)),
+                        colors = listOf(Color.White, accent, accent.copy(alpha = 0.08f)),
                         center = c,
-                        radius = size.minDimension * 0.55f
+                        radius = size.minDimension * 0.58f
                     ),
-                    radius = size.minDimension * 0.55f,
+                    radius = size.minDimension * 0.58f,
                     center = c
                 )
             }
             Text(
                 text = label.uppercase(),
                 style = MaterialTheme.typography.labelLarge.copy(
-                    letterSpacing = 1.6.sp,
-                    fontWeight = FontWeight.SemiBold
+                    letterSpacing = 2.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 11.5.sp
                 ),
                 color = TitaniumPrimary
             )
-            Text(
-                text = "· ${moodLabel.uppercase()}",
-                style = MaterialTheme.typography.labelSmall,
-                color = accent.copy(alpha = 0.9f)
-            )
-            if (hasToken && mode == PresenceMode.IDLE && modelName.isNotBlank()) {
-                Text(
-                    text = "· ${modelName.substringAfterLast("/").take(10).uppercase()}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = TitaniumSecondary.copy(alpha = 0.72f)
-                )
-            }
         }
     }
 }

@@ -15,7 +15,14 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,6 +36,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bookmarks
@@ -48,6 +57,7 @@ import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.WarningAmber
+import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -64,13 +74,10 @@ import androidx.compose.material3.NavigationDrawerItemDefaults
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarDuration
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -82,11 +89,13 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
@@ -104,6 +113,7 @@ import com.example.ui.screens.OnboardingTokenScreen
 import com.example.ui.screens.PrivilegesConsentScreen
 import com.example.ui.screens.SystemHubScreen
 import com.example.ui.screens.TerminalScreen
+import com.example.ui.state.PresenceMode
 import com.example.ui.windows.InAppWindowOverlay
 import com.example.ui.theme.AmberAttention
 import com.example.ui.theme.CapitainTheme
@@ -116,6 +126,7 @@ import com.example.ui.theme.ObsidianOutline
 import com.example.ui.theme.ObsidianSurface
 import com.example.ui.theme.ObsidianVoid
 import com.example.ui.theme.TitaniumPrimary
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 class MainActivity : FragmentActivity() {
@@ -226,10 +237,10 @@ private fun CapitainRoot(
     val consents by viewModel.consents.collectAsStateWithLifecycle()
     val auditLogs by viewModel.auditLogs.collectAsStateWithLifecycle()
 
-    val snackbarHostState = remember { SnackbarHostState() }
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     var pendingContactQuery by remember { mutableStateOf("") }
+    var dismissedUndoId by remember { mutableStateOf<String?>(null) }
     val sensitiveVisible = uiState.destination == AppDestination.COMMAND && uiState.activeReport?.isSensitive == true
 
     DisposableEffect(sensitiveVisible) {
@@ -251,20 +262,17 @@ private fun CapitainRoot(
 
     LaunchedEffect(uiState.statusMessage) {
         if (uiState.statusMessage.isNotBlank()) {
-            snackbarHostState.showSnackbar(uiState.statusMessage)
+            delay(2600L)
             viewModel.clearStatusMessage()
         }
     }
 
     LaunchedEffect(latestUndo?.id) {
-        val undo = latestUndo ?: return@LaunchedEffect
-        val result = snackbarHostState.showSnackbar(
-            message = undo.label,
-            actionLabel = "Deshacer",
-            duration = SnackbarDuration.Short
-        )
-        if (result == SnackbarResult.ActionPerformed) {
-            viewModel.undoLastAction()
+        val undoId = latestUndo?.id ?: return@LaunchedEffect
+        dismissedUndoId = null
+        delay(4000L)
+        if (dismissedUndoId == null && latestUndo?.id == undoId) {
+            dismissedUndoId = undoId
         }
     }
 
@@ -448,14 +456,14 @@ private fun CapitainRoot(
         ) {
             Scaffold(
                 containerColor = ObsidianVoid,
-                contentWindowInsets = WindowInsets.safeDrawing,
-                snackbarHost = { SnackbarHost(hostState = snackbarHostState) }
+                contentWindowInsets = WindowInsets.safeDrawing
             ) { innerPadding ->
-                Column(
+                Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(innerPadding)
                 ) {
+                Column(modifier = Modifier.fillMaxSize()) {
                     if (uiState.destination != AppDestination.COMMAND) {
                         SecondarySectionTopBar(
                             title = destinationLabel(uiState.destination),
@@ -632,6 +640,101 @@ private fun CapitainRoot(
                             )
                         }
                     }
+                }
+
+                AnimatedVisibility(
+                    visible = uiState.statusMessage.isNotBlank(),
+                    enter = fadeIn() + slideInVertically { -it / 2 },
+                    exit = fadeOut() + slideOutVertically { -it / 2 },
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 60.dp, start = 20.dp, end = 20.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = ObsidianElevated.copy(alpha = 0.90f),
+                        border = BorderStroke(
+                            1.dp,
+                            if (uiState.presenceMode == PresenceMode.ERROR) {
+                                CrimsonRisk.copy(alpha = 0.65f)
+                            } else {
+                                AmberAttention.copy(alpha = 0.45f)
+                            }
+                        ),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .widthIn(max = 360.dp)
+                            .clickable { viewModel.clearStatusMessage() }
+                            .testTag("status_alert_pill")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (uiState.presenceMode == PresenceMode.ERROR) {
+                                            CrimsonRisk
+                                        } else {
+                                            AmberAttention
+                                        }
+                                    )
+                            )
+                            Text(
+                                text = uiState.statusMessage,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = TitaniumPrimary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+
+                val visibleUndo = latestUndo?.takeIf { it.id != dismissedUndoId }
+                AnimatedVisibility(
+                    visible = visibleUndo != null,
+                    enter = fadeIn() + slideInVertically { -it / 2 },
+                    exit = fadeOut() + slideOutVertically { -it / 2 },
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = 62.dp, end = 16.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = ObsidianElevated.copy(alpha = 0.90f),
+                        border = BorderStroke(1.dp, CyanPresence.copy(alpha = 0.55f)),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clickable {
+                                dismissedUndoId = visibleUndo?.id
+                                viewModel.undoLastAction()
+                            }
+                            .testTag("undo_floating_chip")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.Undo,
+                                contentDescription = "Deshacer",
+                                tint = CyanPresence,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "Deshacer",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = TitaniumPrimary
+                            )
+                        }
+                    }
+                }
                 }
             }
         }

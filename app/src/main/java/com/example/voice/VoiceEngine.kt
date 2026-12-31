@@ -10,11 +10,11 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.speech.tts.Voice
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.util.Locale
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
 import kotlin.math.sin
@@ -32,10 +32,11 @@ class VoiceEngine(private val context: Context) {
     private var textToSpeech: TextToSpeech? = null
     private var ttsReady = false
     private var envelopeTicker: Runnable? = null
+    private var pendingNextBeat: Runnable? = null
     private var envelopePhase = 0f
 
     @Volatile private var preferredVoiceName = ""
-    @Volatile private var speechRate = 1.04f
+    @Volatile private var speechRate = 1.02f
     @Volatile private var speechPitch = 1.0f
     @Volatile private var moodRateOffset = 0f
     @Volatile private var moodPitchOffset = 0f
@@ -43,8 +44,10 @@ class VoiceEngine(private val context: Context) {
 
     private val sessionSeq = AtomicInteger(0)
     @Volatile private var activeSessionId = 0
-    @Volatile private var activeLastUtteranceId = ""
-    private val utteranceTextMap = ConcurrentHashMap<String, String>()
+    @Volatile private var activeBeats: List<ProsodyBeat> = emptyList()
+    @Volatile private var activeBeatIndex = 0
+    @Volatile private var activeUtteranceId = ""
+    @Volatile private var currentBeatIntensity = 1.0f
 
     private val _amplitude = MutableStateFlow(0f)
     val amplitude: StateFlow<Float> = _amplitude.asStateFlow()
@@ -74,29 +77,25 @@ class VoiceEngine(private val context: Context) {
                         val latam = Locale.forLanguageTag("es-419")
                         val setRes = runCatching { textToSpeech?.setLanguage(latam) }.getOrDefault(TextToSpeech.LANG_NOT_SUPPORTED)
                         if (setRes == TextToSpeech.LANG_MISSING_DATA || setRes == TextToSpeech.LANG_NOT_SUPPORTED) {
-                            runCatching { textToSpeech?.setLanguage(Locale.forLanguageTag("es-ES")) }
+                            runCatching { textToSpeech?.setLanguage(Locale.forLanguageTag("es-MX")) }
                         }
                         refreshVoices()
-                        applyCurrentTtsSettings()
+                        applyPreferredOrBestVoice()
                         textToSpeech?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                             override fun onStart(utteranceId: String?) {
                                 val id = utteranceId ?: return
-                                if (!id.startsWith("cap_${activeSessionId}_")) return
-                                val segment = utteranceTextMap[id].orEmpty()
+                                if (id != activeUtteranceId) return
                                 _isSpeaking.value = true
-                                if (segment.isNotBlank()) {
-                                    _activeSpokenSegment.value = segment
-                                }
                                 startSpeakingEnvelope()
                             }
 
                             override fun onDone(utteranceId: String?) {
-                                handleUtteranceEnd(utteranceId)
+                                handleBeatFinished(utteranceId)
                             }
 
                             @Deprecated("Deprecated in Java")
                             override fun onError(utteranceId: String?) {
-                                handleUtteranceEnd(utteranceId)
+                                handleBeatFinished(utteranceId)
                             }
                         })
                     }
@@ -107,61 +106,130 @@ class VoiceEngine(private val context: Context) {
 
     fun applyPreferences(voiceName: String, rate: Float, pitch: Float, preferOfflineStt: Boolean) {
         preferredVoiceName = voiceName.trim()
-        speechRate = rate.coerceIn(0.65f, 1.6f)
-        speechPitch = pitch.coerceIn(0.7f, 1.35f)
+        speechRate = rate.coerceIn(0.65f, 1.55f)
+        speechPitch = pitch.coerceIn(0.75f, 1.32f)
         this.preferOfflineStt = preferOfflineStt
-        mainHandler.post { applyCurrentTtsSettings() }
+        mainHandler.post { applyPreferredOrBestVoice() }
     }
 
     fun setMoodOffsets(rateOffset: Float, pitchOffset: Float) {
-        moodRateOffset = rateOffset.coerceIn(-0.18f, 0.18f)
-        moodPitchOffset = pitchOffset.coerceIn(-0.12f, 0.12f)
-        mainHandler.post { applyCurrentTtsSettings() }
+        moodRateOffset = rateOffset.coerceIn(-0.16f, 0.16f)
+        moodPitchOffset = pitchOffset.coerceIn(-0.10f, 0.10f)
     }
 
     fun refreshVoices() {
         val voices = runCatching { textToSpeech?.voices }.getOrNull() ?: return
-        val spanish = voices.filter { it.locale.language.equals("es", ignoreCase = true) }
-        val chosen = if (spanish.isNotEmpty()) spanish else voices.toList()
-        _availableVoices.value = chosen
-            .sortedWith(compareByDescending<android.speech.tts.Voice> { !it.isNetworkConnectionRequired }.thenBy { it.name })
-            .take(18)
-            .map { v ->
-                val offline = !v.isNetworkConnectionRequired
-                VoiceOption(
-                    name = v.name,
-                    label = "${v.locale.displayLanguage} (${v.locale.country.ifBlank { v.locale.language }}) · ${if (offline) "Offline" else "Red"}",
-                    localeTag = v.locale.toLanguageTag(),
-                    isOffline = offline
-                )
-            }
-    }
-
-    private fun applyCurrentTtsSettings() {
-        val tts = textToSpeech ?: return
-        runCatching { tts.setSpeechRate((speechRate + moodRateOffset).coerceIn(0.65f, 1.65f)) }
-        runCatching { tts.setPitch((speechPitch + moodPitchOffset).coerceIn(0.7f, 1.35f)) }
-        if (preferredVoiceName.isNotBlank()) {
-            runCatching {
-                tts.voices?.firstOrNull { it.name == preferredVoiceName }?.let { v ->
-                    tts.voice = v
-                }
-            }
+        val ranked = rankSpanishVoices(voices)
+        _availableVoices.value = ranked.take(18).map { v ->
+            val offline = !v.isNetworkConnectionRequired
+            val tag = if (v.quality >= Voice.QUALITY_VERY_HIGH) "HD" else if (offline) "Offline" else "Red"
+            VoiceOption(
+                name = v.name,
+                label = "${v.locale.displayLanguage} (${v.locale.country.ifBlank { v.locale.language }}) · $tag",
+                localeTag = v.locale.toLanguageTag(),
+                isOffline = offline
+            )
         }
     }
 
-    private fun handleUtteranceEnd(utteranceId: String?) {
+    private fun rankSpanishVoices(voices: Set<Voice>): List<Voice> {
+        val spanish = voices.filter { it.locale.language.equals("es", ignoreCase = true) }
+        val pool = if (spanish.isNotEmpty()) spanish else voices.toList()
+        return pool.sortedWith(
+            compareByDescending<Voice> { voice ->
+                var score = 0
+                if (voice.quality >= Voice.QUALITY_VERY_HIGH) score += 50
+                else if (voice.quality >= Voice.QUALITY_HIGH) score += 35
+                else if (voice.quality >= Voice.QUALITY_NORMAL) score += 15
+                val country = voice.locale.country.uppercase(Locale.ROOT)
+                score += when (country) {
+                    "MX" -> 28
+                    "US" -> 24
+                    "419" -> 26
+                    "CO", "AR", "CL" -> 18
+                    "ES" -> 12
+                    else -> 6
+                }
+                val lower = voice.name.lowercase(Locale.ROOT)
+                if (lower.contains("neural") || lower.contains("wavenet") || lower.contains("studio")) score += 30
+                if (!voice.isNetworkConnectionRequired) score += 20
+                if (voice.features.contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED)) score -= 200
+                score
+            }.thenBy { it.name }
+        )
+    }
+
+    private fun applyPreferredOrBestVoice() {
+        val tts = textToSpeech ?: return
+        runCatching {
+            val voices = tts.voices ?: return@runCatching
+            val chosen = if (preferredVoiceName.isNotBlank()) {
+                voices.firstOrNull { it.name == preferredVoiceName }
+            } else {
+                rankSpanishVoices(voices).firstOrNull()
+            }
+            if (chosen != null) {
+                tts.voice = chosen
+            }
+        }
+        runCatching { tts.setSpeechRate((speechRate + moodRateOffset).coerceIn(0.68f, 1.58f)) }
+        runCatching { tts.setPitch((speechPitch + moodPitchOffset).coerceIn(0.75f, 1.32f)) }
+    }
+
+    private fun handleBeatFinished(utteranceId: String?) {
         val id = utteranceId ?: return
-        utteranceTextMap.remove(id)
-        if (!id.startsWith("cap_${activeSessionId}_")) return
-        if (id == activeLastUtteranceId) {
+        val session = activeSessionId
+        if (!id.startsWith("cap_${session}_") || id != activeUtteranceId) return
+        val beats = activeBeats
+        val finishedIdx = activeBeatIndex
+        val nextIdx = finishedIdx + 1
+        if (nextIdx < beats.size) {
+            val pauseMs = beats.getOrNull(finishedIdx)?.pauseAfterMs ?: 180L
+            val task = Runnable {
+                if (activeSessionId == session) {
+                    speakBeat(session, beats, nextIdx)
+                }
+            }
+            pendingNextBeat = task
+            mainHandler.postDelayed(task, pauseMs)
+        } else {
             stopSpeakingEnvelope()
             _isSpeaking.value = false
             _amplitude.value = 0f
             _activeSpokenSegment.value = ""
+            activeBeats = emptyList()
             val callback = onSpeakFinished
             onSpeakFinished = null
             callback?.let { cb -> mainHandler.post { cb() } }
+        }
+    }
+
+    private fun speakBeat(sessionId: Int, beats: List<ProsodyBeat>, index: Int) {
+        if (sessionId != activeSessionId || index !in beats.indices) return
+        val tts = textToSpeech ?: return
+        val beat = beats[index]
+        val uttId = "cap_${sessionId}_$index"
+        activeBeatIndex = index
+        activeUtteranceId = uttId
+        currentBeatIntensity = when (beat.emotionTag) {
+            "PROUD", "WITTY" -> 1.12f
+            "CURIOUS" -> 1.04f
+            "CONCERNED" -> 0.92f
+            "WARM" -> 0.96f
+            else -> 1.0f
+        }
+        _activeSpokenSegment.value = beat.displayText
+        val rate = ((speechRate + moodRateOffset) * beat.rateMultiplier).coerceIn(0.68f, 1.55f)
+        val pitch = ((speechPitch + moodPitchOffset) * beat.pitchMultiplier).coerceIn(0.75f, 1.32f)
+        runCatching { tts.setSpeechRate(rate) }
+        runCatching { tts.setPitch(pitch) }
+        val mode = if (index == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+        val params = Bundle().apply {
+            putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, if (beat.emotionTag == "WARM") 0.96f else 1.0f)
+        }
+        val queued = runCatching { tts.speak(beat.spokenText, mode, params, uttId) }.getOrDefault(TextToSpeech.ERROR)
+        if (queued == TextToSpeech.ERROR) {
+            handleBeatFinished(uttId)
         }
     }
 
@@ -255,52 +323,42 @@ class VoiceEngine(private val context: Context) {
     }
 
     fun speak(text: String, onFinished: () -> Unit = {}) {
-        val segments = splitIntoSegments(sanitizeForSpeech(text))
-        if (segments.isEmpty() || !ttsReady) {
+        val beats = SpeechProsodyEngine.buildBeats(text)
+        if (beats.isEmpty() || !ttsReady) {
             _activeSpokenSegment.value = ""
             onFinished()
             return
         }
+        cancelPendingBeat()
         val sessionId = sessionSeq.incrementAndGet()
         activeSessionId = sessionId
+        activeBeats = beats
         onSpeakFinished = onFinished
-        utteranceTextMap.clear()
-
         mainHandler.post {
-            val lastIdx = segments.lastIndex
-            activeLastUtteranceId = "cap_${sessionId}_$lastIdx"
-            _activeSpokenSegment.value = segments.first()
-            segments.forEachIndexed { idx, segment ->
-                val uttId = "cap_${sessionId}_$idx"
-                utteranceTextMap[uttId] = segment
-                val mode = if (idx == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
-                runCatching { textToSpeech?.speak(segment, mode, null, uttId) }
-            }
+            speakBeat(sessionId, beats, 0)
         }
     }
 
     fun speakQuickStatus(phrase: String) {
         if (_isListening.value) return
-        val clean = sanitizeForSpeech(phrase)
-        if (clean.isBlank() || !ttsReady) return
+        val beats = SpeechProsodyEngine.buildBeats(phrase)
+        if (beats.isEmpty() || !ttsReady) return
+        cancelPendingBeat()
         val sessionId = sessionSeq.incrementAndGet()
         activeSessionId = sessionId
+        activeBeats = beats
         onSpeakFinished = null
-        utteranceTextMap.clear()
-        val uttId = "cap_${sessionId}_0"
-        activeLastUtteranceId = uttId
-        utteranceTextMap[uttId] = clean
         mainHandler.post {
-            _activeSpokenSegment.value = clean
-            runCatching { textToSpeech?.speak(clean, TextToSpeech.QUEUE_FLUSH, null, uttId) }
+            speakBeat(sessionId, beats, 0)
         }
     }
 
     fun stopSpeaking() {
+        cancelPendingBeat()
         activeSessionId = sessionSeq.incrementAndGet()
-        activeLastUtteranceId = ""
+        activeUtteranceId = ""
+        activeBeats = emptyList()
         onSpeakFinished = null
-        utteranceTextMap.clear()
         mainHandler.post {
             runCatching { textToSpeech?.stop() }
             stopSpeakingEnvelope()
@@ -311,62 +369,21 @@ class VoiceEngine(private val context: Context) {
     }
 
     fun release() {
+        cancelPendingBeat()
         activeSessionId = sessionSeq.incrementAndGet()
+        activeBeats = emptyList()
         onSpeakFinished = null
-        utteranceTextMap.clear()
         mainHandler.post {
             stopSpeakingEnvelope()
             destroyRecognizer()
-            textToSpeech?.shutdown()
+            runCatching { textToSpeech?.shutdown() }
             textToSpeech = null
         }
     }
 
-    private fun sanitizeForSpeech(raw: String): String {
-        return raw
-            .replace(Regex("https?://\\S+"), "fuente enlazada")
-            .replace(Regex("[*_`#>~]+"), "")
-            .replace(Regex("^\\s*[-•]\\s+", RegexOption.MULTILINE), "")
-            .replace(Regex("[ \\t]+"), " ")
-            .replace(Regex("\\n{2,}"), "\n")
-            .trim()
-    }
-
-    private fun splitIntoSegments(clean: String): List<String> {
-        if (clean.isBlank()) return emptyList()
-        val out = mutableListOf<String>()
-        val paragraphs = clean.split(Regex("\\n+")).map { it.trim() }.filter { it.isNotBlank() }
-        for (paragraph in paragraphs) {
-            if (paragraph.length <= 145) {
-                out.add(paragraph)
-                continue
-            }
-            val sentences = paragraph.split(Regex("(?<=[.!?])\\s+")).map { it.trim() }.filter { it.isNotBlank() }
-            val buffer = StringBuilder()
-            for (sentence in sentences) {
-                if (buffer.isEmpty()) {
-                    if (sentence.length <= 170) buffer.append(sentence) else chunkLongSentence(sentence, 150, out)
-                } else if (buffer.length + 1 + sentence.length <= 165) {
-                    buffer.append(' ').append(sentence)
-                } else {
-                    out.add(buffer.toString())
-                    buffer.setLength(0)
-                    if (sentence.length <= 170) buffer.append(sentence) else chunkLongSentence(sentence, 150, out)
-                }
-            }
-            if (buffer.isNotEmpty()) out.add(buffer.toString())
-        }
-        return out
-    }
-
-    private fun chunkLongSentence(sentence: String, maxChars: Int, out: MutableList<String>) {
-        var remaining = sentence
-        while (remaining.length > maxChars) {
-            val splitAt = remaining.lastIndexOf(' ', maxChars).takeIf { it > 40 } ?: maxChars
-            out.add(remaining.substring(0, splitAt).trim())
-            remaining = remaining.substring(splitAt).trim()
-        }
-        if (remaining.isNotBlank()) out.add(remaining)
+    private fun cancelPendingBeat() {
+        pendingNextBeat?.let { mainHandler.removeCallbacks(it) }
+        pendingNextBeat = null
     }
 
     private fun destroyRecognizer() {
@@ -381,9 +398,10 @@ class VoiceEngine(private val context: Context) {
                 if (!_isSpeaking.value) return
                 envelopePhase += 0.34f
                 val wave = (
-                    0.45f +
+                    (0.42f +
                         0.32f * abs(sin(envelopePhase)) +
-                        0.23f * abs(sin(envelopePhase * 2.3f))
+                        0.24f * abs(sin(envelopePhase * 2.15f))
+                        ) * currentBeatIntensity
                     ).coerceIn(0.15f, 1f)
                 _amplitude.value = wave
                 mainHandler.postDelayed(this, 48L)
