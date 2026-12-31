@@ -86,7 +86,7 @@ class ToolBus(
         modelUsed: String,
         confirmed: Boolean = false,
         onProgress: (Float, String) -> Unit = { _, _ -> },
-        onOpenWindow: (urlOrQuery: String, title: String, kind: String) -> Unit = { _, _, _ -> }
+        onOpenWindow: (urlOrQuery: String, title: String, kind: String, autoPlay: Boolean) -> Unit = { _, _, _, _ -> }
     ): ToolExecutionResult {
         val args = runCatching { JSONObject(argsJson) }.getOrElse { JSONObject() }
 
@@ -447,20 +447,21 @@ class ToolBus(
         args: JSONObject,
         actor: String,
         modelUsed: String,
-        onOpenWindow: (urlOrQuery: String, title: String, kind: String) -> Unit
+        onOpenWindow: (urlOrQuery: String, title: String, kind: String, autoPlay: Boolean) -> Unit
     ): ToolExecutionResult {
         val target = args.optString("url_or_query").trim()
         if (target.isBlank()) {
             return ToolExecutionResult.Denied("Falta destino para la ventana interna.")
         }
         val kind = args.optString("kind", "web").trim().lowercase()
+        val autoPlay = args.optBoolean("autoplay", false)
         val title = args.optString("title").trim()
             .ifBlank { if (kind == "youtube") "YouTube" else "Ventana web" }
-        onOpenWindow(target, title, kind)
-        repository.appendAudit(actor, "open_in_app_window", "kind=$kind,title=$title", modelUsed, "INAPP_WEBVIEW", "OK", target.take(120))
+        onOpenWindow(target, title, kind, autoPlay)
+        repository.appendAudit(actor, "open_in_app_window", "kind=$kind,autoplay=$autoPlay,title=$title", modelUsed, "INAPP_WEBVIEW", "OK", target.take(120))
         return ToolExecutionResult.Completed(
-            summary = "Ventana interna de $title abierta dentro de C.A.P.I.T.A.I.N., jefe.",
-            payloadJson = JSONObject().put("title", title).put("kind", kind).put("target", target).toString(),
+            summary = if (autoPlay) "Buscando y reproduciendo $title en ventana interna, jefe." else "Ventana interna de $title abierta dentro de C.A.P.I.T.A.I.N., jefe.",
+            payloadJson = JSONObject().put("title", title).put("kind", kind).put("autoplay", autoPlay).put("target", target).toString(),
             transport = "INAPP_WEBVIEW"
         )
     }

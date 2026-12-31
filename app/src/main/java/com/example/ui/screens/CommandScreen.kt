@@ -40,12 +40,14 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.CallEnd
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.MicOff
@@ -74,6 +76,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
@@ -466,6 +469,24 @@ fun CommandScreen(
                 }
             }
 
+            QuickCommandBar(
+                text = inputText,
+                onTextChange = { inputText = it },
+                onOpenHistory = { consoleOpen = !consoleOpen },
+                onSend = {
+                    val clean = inputText.trim()
+                    if (clean.isNotEmpty()) {
+                        onSubmitPrompt(clean)
+                        inputText = ""
+                        consoleOpen = false
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 600.dp)
+                    .padding(horizontal = 16.dp, vertical = 6.dp)
+            )
+
             CurvedConsoleBezel(
                 onClick = { consoleOpen = !consoleOpen },
                 modifier = Modifier
@@ -647,6 +668,84 @@ private fun LiveStatusPill(
                     text = "· ${modelName.substringAfterLast("/").take(14).uppercase()}",
                     style = MaterialTheme.typography.labelSmall,
                     color = accent.copy(alpha = 0.85f)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuickCommandBar(
+    text: String,
+    onTextChange: (String) -> Unit,
+    onOpenHistory: () -> Unit,
+    onSend: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(26.dp),
+        color = Color(0xFF0C1522).copy(alpha = 0.92f),
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (text.isNotBlank()) CyanPresence.copy(alpha = 0.78f) else ObsidianOutline
+        ),
+        modifier = modifier.height(50.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(
+                onClick = onOpenHistory,
+                modifier = Modifier.testTag("quick_history_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.History,
+                    contentDescription = stringResource(R.string.cd_open_console),
+                    tint = TitaniumSecondary,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 4.dp),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                if (text.isEmpty()) {
+                    Text(
+                        text = stringResource(R.string.command_input_hint),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TitaniumSecondary.copy(alpha = 0.72f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                BasicTextField(
+                    value = text,
+                    onValueChange = onTextChange,
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = TitaniumPrimary),
+                    cursorBrush = SolidColor(CyanPresence),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                    keyboardActions = KeyboardActions(onSend = { onSend() }),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("quick_command_input")
+                )
+            }
+            IconButton(
+                onClick = onSend,
+                enabled = text.isNotBlank(),
+                modifier = Modifier.testTag("quick_send_button")
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.Send,
+                    contentDescription = stringResource(R.string.command_send),
+                    tint = if (text.isNotBlank()) CyanPresence else TitaniumSecondary.copy(alpha = 0.4f),
+                    modifier = Modifier.size(20.dp)
                 )
             }
         }

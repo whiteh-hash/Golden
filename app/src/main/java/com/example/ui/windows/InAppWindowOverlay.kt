@@ -100,6 +100,8 @@ fun InAppWindowOverlay(
 
     val context = LocalContext.current
     val webViews = remember { mutableStateMapOf<String, WebView>() }
+    val loadedSeq = remember { mutableStateMapOf<String, Int>() }
+    val autoPlayFlags = remember { mutableStateMapOf<String, Boolean>() }
     val pageProgress = remember { mutableStateMapOf<String, Int>() }
     val pageTitles = remember { mutableStateMapOf<String, String>() }
     val activeIds = windows.map { it.id }.toSet()
@@ -114,6 +116,8 @@ fun InAppWindowOverlay(
             }
             pageProgress.remove(id)
             pageTitles.remove(id)
+            loadedSeq.remove(id)
+            autoPlayFlags.remove(id)
         }
         onDispose { }
     }
@@ -137,13 +141,21 @@ fun InAppWindowOverlay(
 
         visibleWindows.forEach { win ->
             key(win.id) {
+                autoPlayFlags[win.id] = win.autoPlay
                 val webView = webViews.getOrPut(win.id) {
+                    loadedSeq[win.id] = win.loadSeq
                     createConfiguredWebView(
                         context = context,
                         initialUrl = win.url,
+                        shouldAutoPlay = { autoPlayFlags[win.id] == true },
                         onProgress = { progress -> pageProgress[win.id] = progress },
                         onTitle = { title -> if (title.isNotBlank()) pageTitles[win.id] = title }
                     )
+                }
+                if (loadedSeq[win.id] != win.loadSeq) {
+                    loadedSeq[win.id] = win.loadSeq
+                    pageTitles[win.id] = win.title
+                    webView.loadUrl(win.url)
                 }
                 val isTop = win.id == visibleWindows.lastOrNull()?.id
                 val progress = pageProgress[win.id] ?: 100
@@ -448,6 +460,7 @@ private fun FloatingDesktopWindow(
 private fun createConfiguredWebView(
     context: android.content.Context,
     initialUrl: String,
+    shouldAutoPlay: () -> Boolean,
     onProgress: (Int) -> Unit,
     onTitle: (String) -> Unit
 ): WebView {
@@ -484,6 +497,49 @@ private fun createConfiguredWebView(
                 val uri = request?.url ?: return true
                 val scheme = uri.scheme?.lowercase().orEmpty()
                 return !(scheme == "https" || scheme == "about")
+            }
+
+            override fun onPageFinished(view: WebView?, url: String?) {
+                super.onPageFinished(view, url)
+                if (!shouldAutoPlay() || view == null || url == null) return
+                val lower = url.lowercase()
+                if (lower.contains("youtube.com/results")) {
+                    val clickFirstJs = """
+                        (function() {
+                            var tries = 0;
+                            var timer = setInterval(function() {
+                                tries++;
+                                var link = document.querySelector('a[href*="/watch?v="]');
+                                if (link) {
+                                    clearInterval(timer);
+                                    link.click();
+                                }
+                                if (tries > 14) clearInterval(timer);
+                            }, 450);
+                        })();
+                    """.trimIndent()
+                    view.evaluateJavascript(clickFirstJs, null)
+                } else if (lower.contains("youtube.com/watch") || lower.contains("youtube.com/embed")) {
+                    val playJs = """
+                        (function() {
+                            var tries = 0;
+                            var timer = setInterval(function() {
+                                tries++;
+                                var v = document.querySelector('video');
+                                if (v) {
+                                    v.muted = false;
+                                    var p = v.play();
+                                    if (p && p.catch) { p.catch(function(){}); }
+                                    var btn = document.querySelector('.ytp-large-play-button, button[aria-label*="Play"], button[aria-label*="Reproducir"]');
+                                    if (btn && v.paused) { btn.click(); }
+                                    if (!v.paused && tries >= 3) clearInterval(timer);
+                                }
+                                if (tries > 18) clearInterval(timer);
+                            }, 500);
+                        })();
+                    """.trimIndent()
+                    view.evaluateJavascript(playJs, null)
+                }
             }
         }
         loadUrl(initialUrl)

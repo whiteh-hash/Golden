@@ -63,11 +63,12 @@ object ToolSchemas {
         array.put(
             toolSchema(
                 name = "open_in_app_window",
-                description = "Abre YouTube, videos o páginas web en una mini-ventana flotante estilo PC dentro de C.A.P.I.T.A.I.N. sin salir de la aplicación.",
+                description = "Abre YouTube, reproduce música/videos o abre páginas web en una mini-ventana flotante estilo PC dentro de C.A.P.I.T.A.I.N. sin salir de la aplicación.",
                 properties = JSONObject()
-                    .put("url_or_query", propString("URL HTTPS, ID de YouTube o consulta de búsqueda"))
+                    .put("url_or_query", propString("URL HTTPS, ID de YouTube o nombre de artista/canción"))
                     .put("title", propString("Título corto de la ventana"))
-                    .put("kind", propString("youtube o web")),
+                    .put("kind", propString("youtube o web"))
+                    .put("autoplay", propBool("true si el usuario pide reproducir la música o el primer video")),
                 required = listOf("url_or_query")
             )
         )

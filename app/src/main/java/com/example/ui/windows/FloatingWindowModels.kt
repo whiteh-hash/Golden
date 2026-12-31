@@ -18,7 +18,9 @@ data class FloatingWindowState(
     val heightDp: Float = 264f,
     val isMinimized: Boolean = false,
     val isMaximized: Boolean = false,
-    val zIndex: Int = 1
+    val zIndex: Int = 1,
+    val autoPlay: Boolean = false,
+    val loadSeq: Int = 1
 )
 
 object InAppUrlResolver {
@@ -29,7 +31,7 @@ object InAppUrlResolver {
         val ytMatch = youtubeIdRegex.find(trimmed)
         if (ytMatch != null) {
             val videoId = ytMatch.groupValues[1]
-            return "https://www.youtube.com/embed/$videoId?autoplay=1&rel=0&playsinline=1" to InAppWindowKind.YOUTUBE
+            return "https://m.youtube.com/watch?v=$videoId" to InAppWindowKind.YOUTUBE
         }
         if (preferredKind == InAppWindowKind.YOUTUBE || trimmed.equals("youtube", ignoreCase = true)) {
             if (trimmed.startsWith("https://")) {

@@ -17,6 +17,7 @@ import com.example.brain.PersonaContract
 import com.example.data.AuditEntryEntity
 import com.example.data.ConsentRecordEntity
 import com.example.scraper.WebResult
+import com.example.scraper.YouTubeResolver
 import com.example.shizuku.ShizukuSnapshot
 import com.example.tools.ConsentCategory
 import com.example.tools.PendingConfirmation
@@ -290,10 +291,21 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
                 return@launch
             }
             if (localMatch is DeterministicMatch.InAppWindowRequest) {
-                openInAppWindow(localMatch.urlOrQuery, localMatch.title, localMatch.kind)
-                val reply = "Listo, jefe. Abriendo ${localMatch.title} aquí mismo dentro de la ventana."
+                openInAppWindow(
+                    urlOrQuery = localMatch.urlOrQuery,
+                    title = localMatch.title,
+                    kindHint = localMatch.kind,
+                    autoPlay = localMatch.autoPlay
+                )
+                val reply = if (localMatch.autoPlay) {
+                    "Buscando y reproduciendo ${localMatch.urlOrQuery} dentro de C.A.P.I.T.A.I.N., jefe."
+                } else {
+                    "Listo, jefe. Abriendo ${localMatch.title} aquí mismo dentro de la ventana."
+                }
                 repository.addEpisode(input, reply, "local-window")
-                speakReply(reply)
+                if (!localMatch.autoPlay) {
+                    speakReply(reply)
+                }
                 return@launch
             }
             if (localMatch is DeterministicMatch.ToolRequest) {
@@ -418,8 +430,8 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
                                         )
                                     }
                                 },
-                                onOpenWindow = { target, title, kind ->
-                                    openInAppWindow(target, title, kind)
+                                onOpenWindow = { target, title, kind, autoPlay ->
+                                    openInAppWindow(target, title, kind, autoPlay)
                                 }
                             )
                             val toolContent = when (result) {
@@ -875,20 +887,92 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
         progressSpeechJob = null
     }
 
-    fun openInAppWindow(urlOrQuery: String, title: String, kindHint: String = "web") {
+    fun openInAppWindow(
+        urlOrQuery: String,
+        title: String,
+        kindHint: String = "web",
+        autoPlay: Boolean = false
+    ) {
         val preferred = if (kindHint.equals("youtube", ignoreCase = true)) {
             InAppWindowKind.YOUTUBE
         } else {
             InAppWindowKind.WEB
         }
-        val (resolvedUrl, resolvedKind) = InAppUrlResolver.resolve(urlOrQuery, preferred)
+        val cleanQuery = urlOrQuery.trim()
+        val needsYouTubeLookup = preferred == InAppWindowKind.YOUTUBE &&
+            autoPlay &&
+            !cleanQuery.startsWith("https://", ignoreCase = true) &&
+            !cleanQuery.equals("youtube", ignoreCase = true)
+
+        if (needsYouTubeLookup) {
+            voice.speakQuickStatus("Enseguida, jefe. Buscando $cleanQuery en YouTube.")
+            _uiState.value = _uiState.value.copy(
+                aura = AuraState(AuraPhase.SEARCHING, 0.35f, "Buscando $cleanQuery en YouTube")
+            )
+            viewModelScope.launch {
+                val match = YouTubeResolver.resolveTopVideo(cleanQuery)
+                if (match != null) {
+                    showOrReuseFloatingWindow(
+                        resolvedUrl = match.watchUrl,
+                        resolvedTitle = match.title,
+                        resolvedKind = InAppWindowKind.YOUTUBE,
+                        autoPlay = true
+                    )
+                    finishAura(AuraPhase.DONE, "Reproduciendo")
+                    voice.speakQuickStatus("Reproduciendo ${match.title.take(42)}, jefe.")
+                } else {
+                    val (fallbackUrl, fallbackKind) = InAppUrlResolver.resolve(cleanQuery, InAppWindowKind.YOUTUBE)
+                    showOrReuseFloatingWindow(
+                        resolvedUrl = fallbackUrl,
+                        resolvedTitle = title.ifBlank { "YouTube · ${cleanQuery.take(22)}" },
+                        resolvedKind = fallbackKind,
+                        autoPlay = true
+                    )
+                    finishAura(AuraPhase.DONE, "YouTube listo")
+                    voice.speakQuickStatus("Abriendo resultados de $cleanQuery en YouTube, jefe.")
+                }
+            }
+            return
+        }
+
+        val (resolvedUrl, resolvedKind) = InAppUrlResolver.resolve(cleanQuery, preferred)
+        showOrReuseFloatingWindow(
+            resolvedUrl = resolvedUrl,
+            resolvedTitle = title.ifBlank { if (resolvedKind == InAppWindowKind.YOUTUBE) "YouTube" else "Web" },
+            resolvedKind = resolvedKind,
+            autoPlay = autoPlay
+        )
+    }
+
+    private fun showOrReuseFloatingWindow(
+        resolvedUrl: String,
+        resolvedTitle: String,
+        resolvedKind: InAppWindowKind,
+        autoPlay: Boolean
+    ) {
         val current = _uiState.value.floatingWindows
-        val existing = current.firstOrNull { it.url == resolvedUrl }
+        val existing = if (resolvedKind == InAppWindowKind.YOUTUBE) {
+            current.firstOrNull { it.kind == InAppWindowKind.YOUTUBE }
+        } else {
+            current.firstOrNull { it.url == resolvedUrl }
+        }
         if (existing != null) {
             windowZCounter += 1
+            val urlChanged = existing.url != resolvedUrl
             _uiState.value = _uiState.value.copy(
                 floatingWindows = current.map {
-                    if (it.id == existing.id) it.copy(isMinimized = false, zIndex = windowZCounter) else it
+                    if (it.id == existing.id) {
+                        it.copy(
+                            title = resolvedTitle,
+                            url = resolvedUrl,
+                            isMinimized = false,
+                            autoPlay = autoPlay,
+                            zIndex = windowZCounter,
+                            loadSeq = if (urlChanged) it.loadSeq + 1 else it.loadSeq
+                        )
+                    } else {
+                        it
+                    }
                 }
             )
             return
@@ -897,14 +981,16 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
         windowZCounter += 1
         val newWin = FloatingWindowState(
             id = "win_${System.currentTimeMillis()}",
-            title = title.ifBlank { if (resolvedKind == InAppWindowKind.YOUTUBE) "YouTube" else "Web" },
+            title = resolvedTitle,
             url = resolvedUrl,
             kind = resolvedKind,
             xDp = 16f + cascadeOffset,
             yDp = 76f + cascadeOffset,
-            widthDp = if (resolvedKind == InAppWindowKind.YOUTUBE) 334f else 326f,
-            heightDp = if (resolvedKind == InAppWindowKind.YOUTUBE) 262f else 310f,
-            zIndex = windowZCounter
+            widthDp = if (resolvedKind == InAppWindowKind.YOUTUBE) 338f else 326f,
+            heightDp = if (resolvedKind == InAppWindowKind.YOUTUBE) 278f else 310f,
+            zIndex = windowZCounter,
+            autoPlay = autoPlay,
+            loadSeq = 1
         )
         _uiState.value = _uiState.value.copy(floatingWindows = current + newWin)
     }
