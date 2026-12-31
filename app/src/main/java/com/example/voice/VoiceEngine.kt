@@ -14,6 +14,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
 import kotlin.math.sin
 
@@ -25,6 +27,13 @@ class VoiceEngine(private val context: Context) {
     private var envelopeTicker: Runnable? = null
     private var envelopePhase = 0f
 
+    private val sessionSeq = AtomicInteger(0)
+    @Volatile
+    private var activeSessionId = 0
+    @Volatile
+    private var activeLastUtteranceId = ""
+    private val utteranceTextMap = ConcurrentHashMap<String, String>()
+
     private val _amplitude = MutableStateFlow(0f)
     val amplitude: StateFlow<Float> = _amplitude.asStateFlow()
 
@@ -33,6 +42,9 @@ class VoiceEngine(private val context: Context) {
 
     private val _isSpeaking = MutableStateFlow(false)
     val isSpeaking: StateFlow<Boolean> = _isSpeaking.asStateFlow()
+
+    private val _activeSpokenSegment = MutableStateFlow("")
+    val activeSpokenSegment: StateFlow<String> = _activeSpokenSegment.asStateFlow()
 
     private var onTranscript: ((String) -> Unit)? = null
     private var onSpeechError: ((String) -> Unit)? = null
@@ -48,30 +60,45 @@ class VoiceEngine(private val context: Context) {
                     if (setRes == TextToSpeech.LANG_MISSING_DATA || setRes == TextToSpeech.LANG_NOT_SUPPORTED) {
                         textToSpeech?.setLanguage(Locale.forLanguageTag("es-ES"))
                     }
-                    textToSpeech?.setSpeechRate(1.03f)
+                    textToSpeech?.setSpeechRate(1.04f)
                     textToSpeech?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                         override fun onStart(utteranceId: String?) {
+                            val id = utteranceId ?: return
+                            if (!id.startsWith("cap_${activeSessionId}_")) return
+                            val segment = utteranceTextMap[id].orEmpty()
                             _isSpeaking.value = true
+                            if (segment.isNotBlank()) {
+                                _activeSpokenSegment.value = segment
+                            }
                             startSpeakingEnvelope()
                         }
 
                         override fun onDone(utteranceId: String?) {
-                            stopSpeakingEnvelope()
-                            _isSpeaking.value = false
-                            _amplitude.value = 0f
-                            onSpeakFinished?.invoke()
+                            handleUtteranceEnd(utteranceId)
                         }
 
                         @Deprecated("Deprecated in Java")
                         override fun onError(utteranceId: String?) {
-                            stopSpeakingEnvelope()
-                            _isSpeaking.value = false
-                            _amplitude.value = 0f
-                            onSpeakFinished?.invoke()
+                            handleUtteranceEnd(utteranceId)
                         }
                     })
                 }
             }
+        }
+    }
+
+    private fun handleUtteranceEnd(utteranceId: String?) {
+        val id = utteranceId ?: return
+        utteranceTextMap.remove(id)
+        if (!id.startsWith("cap_${activeSessionId}_")) return
+        if (id == activeLastUtteranceId) {
+            stopSpeakingEnvelope()
+            _isSpeaking.value = false
+            _amplitude.value = 0f
+            _activeSpokenSegment.value = ""
+            val callback = onSpeakFinished
+            onSpeakFinished = null
+            callback?.let { cb -> mainHandler.post { cb() } }
         }
     }
 
@@ -160,39 +187,128 @@ class VoiceEngine(private val context: Context) {
     }
 
     fun speak(text: String, onFinished: () -> Unit = {}) {
-        onSpeakFinished = onFinished
-        val sanitized = text
-            .replace(Regex("https?://\\S+"), "fuente enlazada")
-            .replace(Regex("[*_`#>~]+"), "")
-            .replace(Regex("^\\s*[-•]\\s+", RegexOption.MULTILINE), "")
-            .replace(Regex("\\s+"), " ")
-            .trim()
-        if (sanitized.isBlank() || !ttsReady) {
+        val segments = splitIntoSegments(sanitizeForSpeech(text))
+        if (segments.isEmpty() || !ttsReady) {
+            _activeSpokenSegment.value = ""
             onFinished()
             return
         }
+        val sessionId = sessionSeq.incrementAndGet()
+        activeSessionId = sessionId
+        onSpeakFinished = onFinished
+        utteranceTextMap.clear()
+
         mainHandler.post {
-            val id = "capitain_${System.currentTimeMillis()}"
-            textToSpeech?.speak(sanitized, TextToSpeech.QUEUE_FLUSH, null, id)
+            val lastIdx = segments.lastIndex
+            activeLastUtteranceId = "cap_${sessionId}_$lastIdx"
+            _activeSpokenSegment.value = segments.first()
+            segments.forEachIndexed { idx, segment ->
+                val uttId = "cap_${sessionId}_$idx"
+                utteranceTextMap[uttId] = segment
+                val mode = if (idx == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+                textToSpeech?.speak(segment, mode, null, uttId)
+            }
+        }
+    }
+
+    fun speakQuickStatus(phrase: String) {
+        if (_isListening.value) return
+        val clean = sanitizeForSpeech(phrase)
+        if (clean.isBlank() || !ttsReady) return
+        val sessionId = sessionSeq.incrementAndGet()
+        activeSessionId = sessionId
+        onSpeakFinished = null
+        utteranceTextMap.clear()
+        val uttId = "cap_${sessionId}_0"
+        activeLastUtteranceId = uttId
+        utteranceTextMap[uttId] = clean
+        mainHandler.post {
+            _activeSpokenSegment.value = clean
+            textToSpeech?.speak(clean, TextToSpeech.QUEUE_FLUSH, null, uttId)
         }
     }
 
     fun stopSpeaking() {
+        activeSessionId = sessionSeq.incrementAndGet()
+        activeLastUtteranceId = ""
+        onSpeakFinished = null
+        utteranceTextMap.clear()
         mainHandler.post {
             runCatching { textToSpeech?.stop() }
             stopSpeakingEnvelope()
             _isSpeaking.value = false
             _amplitude.value = 0f
+            _activeSpokenSegment.value = ""
         }
     }
 
     fun release() {
+        activeSessionId = sessionSeq.incrementAndGet()
+        onSpeakFinished = null
+        utteranceTextMap.clear()
         mainHandler.post {
             stopSpeakingEnvelope()
             destroyRecognizer()
             textToSpeech?.shutdown()
             textToSpeech = null
         }
+    }
+
+    private fun sanitizeForSpeech(raw: String): String {
+        return raw
+            .replace(Regex("https?://\\S+"), "fuente enlazada")
+            .replace(Regex("[*_`#>~]+"), "")
+            .replace(Regex("^\\s*[-•]\\s+", RegexOption.MULTILINE), "")
+            .replace(Regex("[ \\t]+"), " ")
+            .replace(Regex("\\n{2,}"), "\n")
+            .trim()
+    }
+
+    private fun splitIntoSegments(clean: String): List<String> {
+        if (clean.isBlank()) return emptyList()
+        val out = mutableListOf<String>()
+        val paragraphs = clean.split(Regex("\\n+")).map { it.trim() }.filter { it.isNotBlank() }
+        for (paragraph in paragraphs) {
+            if (paragraph.length <= 145) {
+                out.add(paragraph)
+                continue
+            }
+            val sentences = paragraph.split(Regex("(?<=[.!?])\\s+")).map { it.trim() }.filter { it.isNotBlank() }
+            val buffer = StringBuilder()
+            for (sentence in sentences) {
+                if (buffer.isEmpty()) {
+                    if (sentence.length <= 170) {
+                        buffer.append(sentence)
+                    } else {
+                        chunkLongSentence(sentence, 150, out)
+                    }
+                } else if (buffer.length + 1 + sentence.length <= 165) {
+                    buffer.append(' ').append(sentence)
+                } else {
+                    out.add(buffer.toString())
+                    buffer.setLength(0)
+                    if (sentence.length <= 170) {
+                        buffer.append(sentence)
+                    } else {
+                        chunkLongSentence(sentence, 150, out)
+                    }
+                }
+            }
+            if (buffer.isNotEmpty()) {
+                out.add(buffer.toString())
+            }
+        }
+        return out
+    }
+
+    private fun chunkLongSentence(sentence: String, maxChars: Int, out: MutableList<String>) {
+        var remaining = sentence
+        while (remaining.length > maxChars) {
+            val splitAt = remaining.lastIndexOf(' ', maxChars).takeIf { it > 40 } ?: maxChars
+            out.add(remaining.substring(0, splitAt).trim())
+            remaining = remaining.substring(splitAt).trim()
+        }
+        if (remaining.isNotBlank()) out.add(remaining)
     }
 
     private fun destroyRecognizer() {

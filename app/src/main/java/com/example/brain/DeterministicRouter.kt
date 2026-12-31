@@ -8,17 +8,44 @@ import java.util.Locale
 sealed interface DeterministicMatch {
     data class LocalAnswer(val text: String) : DeterministicMatch
     data class ToolRequest(val name: String, val argsJson: String) : DeterministicMatch
+    data class InAppWindowRequest(val urlOrQuery: String, val title: String, val kind: String) : DeterministicMatch
 }
 
 object DeterministicRouter {
     private val brightnessRegex = Regex("""(?:brillo).{0,16}?(\d{1,3})""", RegexOption.IGNORE_CASE)
     private val volumeRegex = Regex("""(?:volumen).{0,16}?(\d{1,3})""", RegexOption.IGNORE_CASE)
+    private val youtubeSearchRegex = Regex(
+        """(?:busca|buscar|pon|poner|reproduce|reproducir|ver)\s+(.+?)\s+en\s+youtube""",
+        RegexOption.IGNORE_CASE
+    )
+    private val youtubeDirectRegex = Regex(
+        """(?:abre|abrir|inicia|iniciar|pon|poner|muestra|mostrar)\s+youtube(?:\s+(.+))?""",
+        RegexOption.IGNORE_CASE
+    )
 
     fun tryMatch(input: String): DeterministicMatch? {
         val text = input.trim().lowercase(Locale.ROOT)
         if (text.contains("qué hora") || text.contains("que hora") || text == "hora") {
             val fmt = SimpleDateFormat("HH:mm", Locale.forLanguageTag("es-419"))
-            return DeterministicMatch.LocalAnswer("Son las ${fmt.format(Date())}.")
+            return DeterministicMatch.LocalAnswer("Son las ${fmt.format(Date())}, jefe.")
+        }
+        youtubeSearchRegex.find(input.trim())?.let { match ->
+            val q = match.groupValues[1].trim()
+            if (q.isNotBlank()) {
+                return DeterministicMatch.InAppWindowRequest(
+                    urlOrQuery = q,
+                    title = "YouTube · ${q.take(20)}",
+                    kind = "youtube"
+                )
+            }
+        }
+        youtubeDirectRegex.find(input.trim())?.let { match ->
+            val extra = match.groupValues.getOrNull(1).orEmpty().trim()
+            return DeterministicMatch.InAppWindowRequest(
+                urlOrQuery = extra.ifBlank { "youtube" },
+                title = if (extra.isBlank()) "YouTube" else "YouTube · ${extra.take(20)}",
+                kind = "youtube"
+            )
         }
         brightnessRegex.find(text)?.let { match ->
             val pct = match.groupValues[1].toIntOrNull()?.coerceIn(0, 100) ?: return null

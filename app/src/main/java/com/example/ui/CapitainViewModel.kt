@@ -30,6 +30,9 @@ import com.example.ui.state.ReportModeSelector
 import com.example.ui.state.ReportPanel
 import com.example.ui.state.ReportPanelKind
 import com.example.ui.state.ReportSession
+import com.example.ui.windows.FloatingWindowState
+import com.example.ui.windows.InAppUrlResolver
+import com.example.ui.windows.InAppWindowKind
 import com.example.voice.CapitainVoiceService
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -69,7 +72,8 @@ data class CapitainUiState(
     val activeReport: ReportSession? = null,
     val pendingConfirmation: PendingConfirmation? = null,
     val exportedAuditJson: String? = null,
-    val voiceServiceRunning: Boolean = false
+    val voiceServiceRunning: Boolean = false,
+    val floatingWindows: List<FloatingWindowState> = emptyList()
 )
 
 class CapitainViewModel(application: Application) : AndroidViewModel(application) {
@@ -97,6 +101,7 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
     val uiState: StateFlow<CapitainUiState> = _uiState.asStateFlow()
 
     val amplitude: StateFlow<Float> = voice.amplitude
+    val activeSpokenSegment: StateFlow<String> = voice.activeSpokenSegment
     val shizukuSnapshot: StateFlow<ShizukuSnapshot> = shizuku.snapshot
 
     val conversation: StateFlow<List<ConversationEntry>> = repository.recentEpisodes
@@ -123,6 +128,8 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
 
     private var activeJob: Job? = null
     private var auraFadeJob: Job? = null
+    private var progressSpeechJob: Job? = null
+    private var windowZCounter = 1
 
     init {
         viewModelScope.launch {
@@ -244,6 +251,10 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
             _uiState.value = _uiState.value.copy(presenceMode = PresenceMode.IDLE)
             return
         }
+        cancelProgressNarration()
+        if (voice.isSpeaking.value) {
+            voice.stopSpeaking()
+        }
         startVoiceService()
         voice.startListening(
             onResult = { transcript ->
@@ -263,6 +274,7 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
         if (input.isEmpty()) return
 
         activeJob?.cancel()
+        cancelProgressNarration()
         voice.stopSpeaking()
         _uiState.value = _uiState.value.copy(
             lowBatteryDisabled = isBatteryConstrained(),
@@ -275,6 +287,13 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
             if (localMatch is DeterministicMatch.LocalAnswer) {
                 repository.addEpisode(input, localMatch.text, "local-rules")
                 speakReply(localMatch.text)
+                return@launch
+            }
+            if (localMatch is DeterministicMatch.InAppWindowRequest) {
+                openInAppWindow(localMatch.urlOrQuery, localMatch.title, localMatch.kind)
+                val reply = "Listo, jefe. Abriendo ${localMatch.title} aquí mismo dentro de la ventana."
+                repository.addEpisode(input, reply, "local-window")
+                speakReply(reply)
                 return@launch
             }
             if (localMatch is DeterministicMatch.ToolRequest) {
@@ -299,8 +318,11 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
             val needsAura = looksLikeWebSearch(input) || input.contains("informe", ignoreCase = true) || input.contains("briefing", ignoreCase = true)
             _uiState.value = _uiState.value.copy(
                 presenceMode = PresenceMode.WORKING,
-                aura = if (needsAura) AuraState(AuraPhase.SEARCHING, 0.14f, "Analizando solicitud") else AuraState()
+                aura = if (needsAura) AuraState(AuraPhase.SEARCHING, 0.14f, "Jefe, estoy en eso...") else AuraState()
             )
+            if (needsAura) {
+                startProgressNarration()
+            }
 
             val snap = shizuku.refreshState()
             val consentedIds = repository.getAcceptedConsentIds()
@@ -325,6 +347,7 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
 
                 when (outcome) {
                     is OpenRouterOutcome.Failure -> {
+                        cancelProgressNarration()
                         finishAura(AuraPhase.ERROR, "Error OpenRouter")
                         _uiState.value = _uiState.value.copy(
                             presenceMode = PresenceMode.ERROR,
@@ -394,6 +417,9 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
                                             aura = AuraState(AuraPhase.LOADING, progress, label)
                                         )
                                     }
+                                },
+                                onOpenWindow = { target, title, kind ->
+                                    openInAppWindow(target, title, kind)
                                 }
                             )
                             val toolContent = when (result) {
@@ -465,8 +491,9 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
                 }
             }
 
+            cancelProgressNarration()
             if (finalText.isBlank()) {
-                finalText = "Operación completada."
+                finalText = "Listo, jefe."
             }
 
             repository.addEpisode(
@@ -476,7 +503,8 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
                 sources = collectedSources.distinctBy { it.second }.take(6)
             )
 
-            if (reportPanels.isNotEmpty() || input.contains("informe", ignoreCase = true) || input.contains("briefing", ignoreCase = true)) {
+            val openedReport = reportPanels.isNotEmpty() || input.contains("informe", ignoreCase = true) || input.contains("briefing", ignoreCase = true)
+            if (openedReport) {
                 openGeneratedReport(
                     title = input.take(46),
                     subtitle = "Síntesis estructurada con fuentes en vivo",
@@ -492,21 +520,25 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
                 streamingDraft = "",
                 presenceMode = PresenceMode.IDLE
             )
-            speakReply(finalText)
+            if (!openedReport) {
+                speakReply(finalText)
+            }
         }
     }
 
     private suspend fun runDirectScrapeBriefing(query: String) {
         _uiState.value = _uiState.value.copy(
             presenceMode = PresenceMode.WORKING,
-            aura = AuraState(AuraPhase.SEARCHING, 0.15f, "Buscando fuentes sin clave")
+            aura = AuraState(AuraPhase.SEARCHING, 0.15f, "Jefe, buscando fuentes...")
         )
+        startProgressNarration()
         val res = scraper.search(query, maxResults = 6) { p, label ->
             _uiState.value = _uiState.value.copy(
                 aura = AuraState(AuraPhase.LOADING, p, label)
             )
         }
         if (res.results.isEmpty()) {
+            cancelProgressNarration()
             finishAura(AuraPhase.ERROR, "Sin resultados")
             _uiState.value = _uiState.value.copy(
                 presenceMode = PresenceMode.ERROR,
@@ -527,6 +559,7 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
         }
         val summary = "Recuperé ${res.results.size} fuentes reales mediante ${res.engineUsed}."
         repository.addEpisode(query, summary, res.engineUsed, res.results.map { it.title to it.url })
+        cancelProgressNarration()
         openGeneratedReport(
             title = query.take(46),
             subtitle = "Motor nativo: ${res.engineUsed}",
@@ -610,6 +643,7 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
 
     fun killSwitchAll() {
         activeJob?.cancel()
+        cancelProgressNarration()
         voice.stopListening()
         voice.stopSpeaking()
         stopVoiceService()
@@ -621,6 +655,7 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
             presenceMode = PresenceMode.IDLE,
             aura = AuraState(),
             pendingConfirmation = null,
+            floatingWindows = emptyList(),
             statusMessage = "Servicios detenidos y consentimientos revocados."
         )
     }
@@ -788,13 +823,16 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
             modelUsed = modelUsed,
             mode = autoMode,
             panels = panels,
-            isSensitive = sensitiveHint
+            isSensitive = sensitiveHint,
+            isPlaying = true
         )
         _uiState.value = _uiState.value.copy(
             activeReport = session,
+            streamingDraft = "",
             destination = AppDestination.COMMAND,
             aura = _uiState.value.aura.copy(dimmed = _uiState.value.aura.phase != AuraPhase.OFF)
         )
+        speakActivePanel(session)
     }
 
     private fun speakActivePanel(report: ReportSession) {
@@ -814,7 +852,110 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
     }
 
     private fun speakReply(text: String) {
-        voice.speak(text.take(420))
+        voice.speak(text.take(900))
+    }
+
+    private fun startProgressNarration() {
+        cancelProgressNarration()
+        progressSpeechJob = viewModelScope.launch {
+            voice.speakQuickStatus("Jefe, estoy en eso.")
+            delay(3800L)
+            if (_uiState.value.presenceMode == PresenceMode.WORKING && _uiState.value.activeReport == null) {
+                voice.speakQuickStatus("Revisando las fuentes, jefe.")
+            }
+            delay(4400L)
+            if (_uiState.value.presenceMode == PresenceMode.WORKING && _uiState.value.activeReport == null) {
+                voice.speakQuickStatus("Dame un segundo, jefe, ya casi estoy listo.")
+            }
+        }
+    }
+
+    private fun cancelProgressNarration() {
+        progressSpeechJob?.cancel()
+        progressSpeechJob = null
+    }
+
+    fun openInAppWindow(urlOrQuery: String, title: String, kindHint: String = "web") {
+        val preferred = if (kindHint.equals("youtube", ignoreCase = true)) {
+            InAppWindowKind.YOUTUBE
+        } else {
+            InAppWindowKind.WEB
+        }
+        val (resolvedUrl, resolvedKind) = InAppUrlResolver.resolve(urlOrQuery, preferred)
+        val current = _uiState.value.floatingWindows
+        val existing = current.firstOrNull { it.url == resolvedUrl }
+        if (existing != null) {
+            windowZCounter += 1
+            _uiState.value = _uiState.value.copy(
+                floatingWindows = current.map {
+                    if (it.id == existing.id) it.copy(isMinimized = false, zIndex = windowZCounter) else it
+                }
+            )
+            return
+        }
+        val cascadeOffset = (current.size % 4) * 18f
+        windowZCounter += 1
+        val newWin = FloatingWindowState(
+            id = "win_${System.currentTimeMillis()}",
+            title = title.ifBlank { if (resolvedKind == InAppWindowKind.YOUTUBE) "YouTube" else "Web" },
+            url = resolvedUrl,
+            kind = resolvedKind,
+            xDp = 16f + cascadeOffset,
+            yDp = 76f + cascadeOffset,
+            widthDp = if (resolvedKind == InAppWindowKind.YOUTUBE) 334f else 326f,
+            heightDp = if (resolvedKind == InAppWindowKind.YOUTUBE) 262f else 310f,
+            zIndex = windowZCounter
+        )
+        _uiState.value = _uiState.value.copy(floatingWindows = current + newWin)
+    }
+
+    fun bringWindowToFront(id: String) {
+        windowZCounter += 1
+        _uiState.value = _uiState.value.copy(
+            floatingWindows = _uiState.value.floatingWindows.map {
+                if (it.id == id) it.copy(zIndex = windowZCounter) else it
+            }
+        )
+    }
+
+    fun moveWindow(id: String, xDp: Float, yDp: Float) {
+        _uiState.value = _uiState.value.copy(
+            floatingWindows = _uiState.value.floatingWindows.map {
+                if (it.id == id) it.copy(xDp = xDp, yDp = yDp) else it
+            }
+        )
+    }
+
+    fun resizeWindow(id: String, widthDp: Float, heightDp: Float) {
+        _uiState.value = _uiState.value.copy(
+            floatingWindows = _uiState.value.floatingWindows.map {
+                if (it.id == id) it.copy(widthDp = widthDp, heightDp = heightDp) else it
+            }
+        )
+    }
+
+    fun toggleMinimizeWindow(id: String) {
+        windowZCounter += 1
+        _uiState.value = _uiState.value.copy(
+            floatingWindows = _uiState.value.floatingWindows.map {
+                if (it.id == id) it.copy(isMinimized = !it.isMinimized, zIndex = windowZCounter) else it
+            }
+        )
+    }
+
+    fun toggleMaximizeWindow(id: String) {
+        windowZCounter += 1
+        _uiState.value = _uiState.value.copy(
+            floatingWindows = _uiState.value.floatingWindows.map {
+                if (it.id == id) it.copy(isMaximized = !it.isMaximized, isMinimized = false, zIndex = windowZCounter) else it
+            }
+        )
+    }
+
+    fun closeWindow(id: String) {
+        _uiState.value = _uiState.value.copy(
+            floatingWindows = _uiState.value.floatingWindows.filterNot { it.id == id }
+        )
     }
 
     private fun finishAura(phase: AuraPhase, label: String) {

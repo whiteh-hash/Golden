@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
@@ -10,6 +11,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -48,6 +50,7 @@ import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.MicOff
 import androidx.compose.material.icons.outlined.OpenInNew
+import androidx.compose.material.icons.outlined.PlayCircle
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.ViewCarousel
 import androidx.compose.material3.AssistChip
@@ -112,6 +115,7 @@ fun CommandScreen(
     uiState: CapitainUiState,
     shizukuSnapshot: ShizukuSnapshot,
     amplitude: Float,
+    activeSpokenSegment: String,
     conversation: List<ConversationEntry>,
     onOpenMenu: () -> Unit,
     onSubmitPrompt: (String) -> Unit,
@@ -119,8 +123,8 @@ fun CommandScreen(
     onOpenTokenModal: () -> Unit,
     onKillSwitch: () -> Unit,
     onOpenSystemBriefing: () -> Unit,
+    onOpenUrlInWindow: (String, String) -> Unit,
     onSelectReportIndex: (Int) -> Unit,
-    onToggleReportPlay: () -> Unit,
     onRepeatReport: () -> Unit,
     onToggleReportPlainText: () -> Unit,
     onChangeReportMode: (ReportDisplayMode) -> Unit,
@@ -153,10 +157,11 @@ fun CommandScreen(
     )
 
     val latestCaption = when {
-        uiState.streamingDraft.isNotBlank() -> uiState.streamingDraft
+        activeSpokenSegment.isNotBlank() -> activeSpokenSegment
         uiState.aura.phase != AuraPhase.OFF && uiState.aura.statusText.isNotBlank() -> uiState.aura.statusText
         uiState.presenceMode == PresenceMode.ERROR && uiState.statusMessage.isNotBlank() -> uiState.statusMessage
-        conversation.isNotEmpty() -> conversation.last().assistantText
+        uiState.presenceMode == PresenceMode.WORKING && uiState.streamingDraft.isNotBlank() -> uiState.streamingDraft.takeLast(180)
+        conversation.isNotEmpty() && uiState.presenceMode == PresenceMode.IDLE -> stringResource(R.string.stage_ready_prompt)
         else -> stringResource(R.string.stage_ready_prompt)
     }
 
@@ -245,11 +250,12 @@ fun CommandScreen(
                 ) {
                     ReportTheaterScreen(
                         session = activeReport,
+                        activeSpokenSegment = activeSpokenSegment,
                         onSelectIndex = onSelectReportIndex,
-                        onTogglePlay = onToggleReportPlay,
                         onRepeat = onRepeatReport,
                         onTogglePlainText = onToggleReportPlainText,
                         onChangeMode = onChangeReportMode,
+                        onOpenUrlInWindow = onOpenUrlInWindow,
                         onSave = onSaveReport,
                         onClose = onCloseReport
                     )
@@ -283,25 +289,38 @@ fun CommandScreen(
 
             if (!reportActive) {
                 val captionInteraction = remember { MutableInteractionSource() }
-                Text(
-                    text = latestCaption,
-                    style = MaterialTheme.typography.headlineMedium.copy(
-                        fontSize = if (compactHeight) 18.sp else 21.sp,
-                        lineHeight = if (compactHeight) 24.sp else 28.sp,
-                        fontWeight = FontWeight.Medium
-                    ),
-                    color = TitaniumPrimary,
-                    textAlign = TextAlign.Center,
-                    maxLines = if (consoleOpen) 2 else 3,
-                    overflow = TextOverflow.Ellipsis,
+                Box(
                     modifier = Modifier
                         .widthIn(max = 560.dp)
                         .padding(horizontal = 24.dp)
                         .clickable(interactionSource = captionInteraction, indication = null) {
                             consoleOpen = true
                         }
-                        .testTag("stage_caption_text")
-                )
+                        .testTag("stage_caption_text"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    AnimatedContent(
+                        targetState = latestCaption,
+                        transitionSpec = {
+                            (fadeIn(tween(220)) + slideInVertically(tween(240)) { it / 5 })
+                                .togetherWith(fadeOut(tween(150)))
+                        },
+                        label = "rolling_stage_caption"
+                    ) { line ->
+                        Text(
+                            text = line,
+                            style = MaterialTheme.typography.headlineMedium.copy(
+                                fontSize = if (compactHeight) 18.sp else 20.sp,
+                                lineHeight = if (compactHeight) 24.sp else 27.sp,
+                                fontWeight = FontWeight.Medium
+                            ),
+                            color = TitaniumPrimary,
+                            textAlign = TextAlign.Center,
+                            maxLines = if (consoleOpen) 2 else 3,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
 
                 Spacer(modifier = Modifier.height(if (compactHeight) 10.dp else 18.dp))
 
@@ -472,6 +491,10 @@ fun CommandScreen(
                 },
                 onOpenSystemBriefing = {
                     onOpenSystemBriefing()
+                    consoleOpen = false
+                },
+                onOpenUrlInWindow = { url, title ->
+                    onOpenUrlInWindow(url, title)
                     consoleOpen = false
                 },
                 onSend = {
@@ -711,6 +734,7 @@ private fun ConsoleSheetOverlay(
     conversation: List<ConversationEntry>,
     onQuickPrompt: (String) -> Unit,
     onOpenSystemBriefing: () -> Unit,
+    onOpenUrlInWindow: (String, String) -> Unit,
     onSend: () -> Unit,
     onClose: () -> Unit
 ) {
@@ -786,9 +810,7 @@ private fun ConsoleSheetOverlay(
                                         items(entry.sources) { (title, url) ->
                                             AssistChip(
                                                 onClick = {
-                                                    runCatching {
-                                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                                                    }
+                                                    onOpenUrlInWindow(url, title)
                                                 },
                                                 label = { Text(title.take(22), maxLines = 1) },
                                                 leadingIcon = {
@@ -806,6 +828,19 @@ private fun ConsoleSheetOverlay(
             }
 
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                item {
+                    AssistChip(
+                        onClick = { onOpenUrlInWindow("youtube", "YouTube") },
+                        label = { Text("YouTube interno") },
+                        leadingIcon = { Icon(Icons.Outlined.PlayCircle, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                        colors = AssistChipDefaults.assistChipColors(
+                            containerColor = ObsidianElevated,
+                            labelColor = TitaniumPrimary,
+                            leadingIconContentColor = CyanPresence
+                        ),
+                        border = BorderStroke(1.dp, CyanPresence.copy(alpha = 0.55f))
+                    )
+                }
                 item {
                     AssistChip(
                         onClick = onOpenSystemBriefing,

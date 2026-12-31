@@ -48,6 +48,10 @@ class CapitainRepository(private val database: CapitainDatabase) {
         )
     }
 
+    suspend fun forgetFact(key: String) {
+        database.factDao().deleteByKey(key.trim().lowercase())
+    }
+
     suspend fun clearMemory() {
         database.episodeDao().clearAll()
         database.factDao().clearAll()

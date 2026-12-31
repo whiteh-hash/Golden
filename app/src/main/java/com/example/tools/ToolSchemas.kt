@@ -13,7 +13,10 @@ object ToolSchemas {
             "web_extract",
             "device_status",
             "set_volume",
-            "list_installed_apps"
+            "list_installed_apps",
+            "open_in_app_window",
+            "remember_fact",
+            "forget_fact"
         )
         if (!shizukuConnected) return names
         if (ConsentCategory.SYSTEM_SETTINGS.id in consentedCategories) {
@@ -55,6 +58,35 @@ object ToolSchemas {
                 description = "Extrae y limpia el texto legible de una URL HTTPS pública.",
                 properties = JSONObject().put("url", propString("URL HTTPS completa")),
                 required = listOf("url")
+            )
+        )
+        array.put(
+            toolSchema(
+                name = "open_in_app_window",
+                description = "Abre YouTube, videos o páginas web en una mini-ventana flotante estilo PC dentro de C.A.P.I.T.A.I.N. sin salir de la aplicación.",
+                properties = JSONObject()
+                    .put("url_or_query", propString("URL HTTPS, ID de YouTube o consulta de búsqueda"))
+                    .put("title", propString("Título corto de la ventana"))
+                    .put("kind", propString("youtube o web")),
+                required = listOf("url_or_query")
+            )
+        )
+        array.put(
+            toolSchema(
+                name = "remember_fact",
+                description = "Guarda una preferencia, nombre, trato o dato importante del usuario en memoria persistente local.",
+                properties = JSONObject()
+                    .put("key", propString("Clave corta en minúsculas, ej. trato, ciudad, preferencia"))
+                    .put("value", propString("Valor exacto a recordar")),
+                required = listOf("key", "value")
+            )
+        )
+        array.put(
+            toolSchema(
+                name = "forget_fact",
+                description = "Elimina un dato previamente guardado en memoria persistente local.",
+                properties = JSONObject().put("key", propString("Clave exacta a olvidar")),
+                required = listOf("key")
             )
         )
         array.put(

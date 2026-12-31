@@ -85,13 +85,17 @@ class ToolBus(
         actor: String,
         modelUsed: String,
         confirmed: Boolean = false,
-        onProgress: (Float, String) -> Unit = { _, _ -> }
+        onProgress: (Float, String) -> Unit = { _, _ -> },
+        onOpenWindow: (urlOrQuery: String, title: String, kind: String) -> Unit = { _, _, _ -> }
     ): ToolExecutionResult {
         val args = runCatching { JSONObject(argsJson) }.getOrElse { JSONObject() }
 
         return when (toolName) {
             "web_search" -> handleWebSearch(args, actor, modelUsed, onProgress)
             "web_extract" -> handleWebExtract(args, actor, modelUsed, onProgress)
+            "open_in_app_window" -> handleOpenInAppWindow(args, actor, modelUsed, onOpenWindow)
+            "remember_fact" -> handleRememberFact(args, actor, modelUsed)
+            "forget_fact" -> handleForgetFact(args, actor, modelUsed)
             "device_status" -> handleDeviceStatus(actor, modelUsed)
             "set_volume" -> handleSetVolume(args, actor, modelUsed)
             "list_installed_apps" -> handleListInstalledApps(args, actor, modelUsed)
@@ -437,6 +441,65 @@ class ToolBus(
                 ToolExecutionResult.Denied("Herramienta desconocida: $toolName")
             }
         }
+    }
+
+    private suspend fun handleOpenInAppWindow(
+        args: JSONObject,
+        actor: String,
+        modelUsed: String,
+        onOpenWindow: (urlOrQuery: String, title: String, kind: String) -> Unit
+    ): ToolExecutionResult {
+        val target = args.optString("url_or_query").trim()
+        if (target.isBlank()) {
+            return ToolExecutionResult.Denied("Falta destino para la ventana interna.")
+        }
+        val kind = args.optString("kind", "web").trim().lowercase()
+        val title = args.optString("title").trim()
+            .ifBlank { if (kind == "youtube") "YouTube" else "Ventana web" }
+        onOpenWindow(target, title, kind)
+        repository.appendAudit(actor, "open_in_app_window", "kind=$kind,title=$title", modelUsed, "INAPP_WEBVIEW", "OK", target.take(120))
+        return ToolExecutionResult.Completed(
+            summary = "Ventana interna de $title abierta dentro de C.A.P.I.T.A.I.N., jefe.",
+            payloadJson = JSONObject().put("title", title).put("kind", kind).put("target", target).toString(),
+            transport = "INAPP_WEBVIEW"
+        )
+    }
+
+    private suspend fun handleRememberFact(
+        args: JSONObject,
+        actor: String,
+        modelUsed: String
+    ): ToolExecutionResult {
+        val key = args.optString("key").trim().lowercase().take(48)
+        val value = args.optString("value").trim().take(240)
+        if (key.isBlank() || value.isBlank()) {
+            return ToolExecutionResult.Denied("Clave o valor vacío para memoria.")
+        }
+        repository.upsertFact(key, value)
+        repository.appendAudit(actor, "remember_fact", "key=$key", modelUsed, "ROOM_DB", "OK", "Dato memorizado")
+        return ToolExecutionResult.Completed(
+            summary = "Guardado en memoria, jefe: $key.",
+            payloadJson = JSONObject().put("key", key).put("value", value).toString(),
+            transport = "ROOM_DB"
+        )
+    }
+
+    private suspend fun handleForgetFact(
+        args: JSONObject,
+        actor: String,
+        modelUsed: String
+    ): ToolExecutionResult {
+        val key = args.optString("key").trim().lowercase().take(48)
+        if (key.isBlank()) {
+            return ToolExecutionResult.Denied("Falta clave para olvidar.")
+        }
+        repository.forgetFact(key)
+        repository.appendAudit(actor, "forget_fact", "key=$key", modelUsed, "ROOM_DB", "OK", "Dato eliminado")
+        return ToolExecutionResult.Completed(
+            summary = "Eliminado de memoria, jefe: $key.",
+            payloadJson = JSONObject().put("key", key).toString(),
+            transport = "ROOM_DB"
+        )
     }
 
     private suspend fun handleListInstalledApps(

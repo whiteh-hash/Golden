@@ -87,11 +87,12 @@ import com.example.ui.theme.ObsidianVoid
 @Composable
 fun ReportTheaterScreen(
     session: ReportSession?,
+    activeSpokenSegment: String,
     onSelectIndex: (Int) -> Unit,
-    onTogglePlay: () -> Unit,
     onRepeat: () -> Unit,
     onTogglePlainText: () -> Unit,
     onChangeMode: (ReportDisplayMode) -> Unit,
+    onOpenUrlInWindow: (String, String) -> Unit,
     onSave: () -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier
@@ -149,13 +150,17 @@ fun ReportTheaterScreen(
             } else if (wideLayout) {
                 LandscapeTheaterBody(
                     session = session,
+                    activeSpokenSegment = activeSpokenSegment,
                     onSelectIndex = onSelectIndex,
+                    onOpenUrlInWindow = onOpenUrlInWindow,
                     modifier = Modifier.weight(1f)
                 )
             } else {
                 PortraitTheaterBody(
                     session = session,
+                    activeSpokenSegment = activeSpokenSegment,
                     onSelectIndex = onSelectIndex,
+                    onOpenUrlInWindow = onOpenUrlInWindow,
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -166,7 +171,6 @@ fun ReportTheaterScreen(
                 session = session,
                 onPrev = { if (session.activeIndex > 0) onSelectIndex(session.activeIndex - 1) },
                 onNext = { if (session.activeIndex < session.panels.lastIndex) onSelectIndex(session.activeIndex + 1) },
-                onTogglePlay = onTogglePlay,
                 onRepeat = onRepeat,
                 onSave = onSave
             )
@@ -252,7 +256,9 @@ private fun TheaterHeader(
 @Composable
 private fun PortraitTheaterBody(
     session: ReportSession,
+    activeSpokenSegment: String,
     onSelectIndex: (Int) -> Unit,
+    onOpenUrlInWindow: (String, String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     Column(modifier = modifier.fillMaxWidth()) {
@@ -266,7 +272,13 @@ private fun PortraitTheaterBody(
                 label = "portrait_panel",
                 modifier = Modifier.weight(1f)
             ) { active ->
-                ActivePanelCard(panel = active, modifier = Modifier.fillMaxSize())
+                ActivePanelCard(
+                    panel = active,
+                    activeSpokenSegment = activeSpokenSegment,
+                    isPlaying = session.isPlaying,
+                    onOpenUrlInWindow = onOpenUrlInWindow,
+                    modifier = Modifier.fillMaxSize()
+                )
             }
         }
         Spacer(modifier = Modifier.height(12.dp))
@@ -291,7 +303,9 @@ private fun PortraitTheaterBody(
 @Composable
 private fun LandscapeTheaterBody(
     session: ReportSession,
+    activeSpokenSegment: String,
     onSelectIndex: (Int) -> Unit,
+    onOpenUrlInWindow: (String, String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     Row(
@@ -345,7 +359,13 @@ private fun LandscapeTheaterBody(
                     label = "landscape_panel",
                     modifier = Modifier.fillMaxSize()
                 ) { active ->
-                    ActivePanelCard(panel = active, modifier = Modifier.fillMaxSize())
+                    ActivePanelCard(
+                        panel = active,
+                        activeSpokenSegment = activeSpokenSegment,
+                        isPlaying = session.isPlaying,
+                        onOpenUrlInWindow = onOpenUrlInWindow,
+                        modifier = Modifier.fillMaxSize()
+                    )
                 }
             }
         }
@@ -353,7 +373,13 @@ private fun LandscapeTheaterBody(
 }
 
 @Composable
-private fun ActivePanelCard(panel: ReportPanel, modifier: Modifier = Modifier) {
+private fun ActivePanelCard(
+    panel: ReportPanel,
+    activeSpokenSegment: String,
+    isPlaying: Boolean,
+    onOpenUrlInWindow: (String, String) -> Unit,
+    modifier: Modifier = Modifier
+) {
     val context = LocalContext.current
     var imageFailed by remember(panel.imageUrl) { mutableStateOf(false) }
     val showImage = panel.imageUrl.startsWith("https://") && !imageFailed
@@ -443,12 +469,20 @@ private fun ActivePanelCard(panel: ReportPanel, modifier: Modifier = Modifier) {
                         )
                     }
                     Spacer(modifier = Modifier.height(12.dp))
-                    LazyColumn(modifier = Modifier.weight(1f)) {
-                        item {
+                    val liveParagraph = if (isPlaying && activeSpokenSegment.isNotBlank()) activeSpokenSegment else panel.body
+                    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                        AnimatedContent(
+                            targetState = liveParagraph,
+                            transitionSpec = {
+                                (fadeIn(tween(220)) + slideInVertically(tween(240)) { it / 5 })
+                                    .togetherWith(fadeOut(tween(160)))
+                            },
+                            label = "panel_live_paragraph"
+                        ) { paragraphText ->
                             Text(
-                                text = panel.body,
+                                text = paragraphText,
                                 style = MaterialTheme.typography.bodyLarge,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = MaterialTheme.colorScheme.onSurface
                             )
                         }
                     }
@@ -458,9 +492,7 @@ private fun ActivePanelCard(panel: ReportPanel, modifier: Modifier = Modifier) {
                     Spacer(modifier = Modifier.height(10.dp))
                     OutlinedButton(
                         onClick = {
-                            runCatching {
-                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(panel.referenceUrl)))
-                            }
+                            onOpenUrlInWindow(panel.referenceUrl, panel.headline)
                         },
                         border = BorderStroke(1.dp, CyanPresence.copy(alpha = 0.5f)),
                         modifier = Modifier.testTag("theater_open_source_button")
@@ -580,7 +612,6 @@ private fun TheaterControlsBar(
     session: ReportSession,
     onPrev: () -> Unit,
     onNext: () -> Unit,
-    onTogglePlay: () -> Unit,
     onRepeat: () -> Unit,
     onSave: () -> Unit
 ) {
@@ -605,22 +636,12 @@ private fun TheaterControlsBar(
                 ) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.theater_prev))
                 }
-                Button(
-                    onClick = onTogglePlay,
-                    colors = ButtonDefaults.buttonColors(containerColor = CyanPresence, contentColor = ObsidianVoid),
-                    modifier = Modifier.testTag("theater_play_button")
-                ) {
-                    Icon(
-                        imageVector = if (session.isPlaying) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = if (session.isPlaying) stringResource(R.string.theater_pause) else stringResource(R.string.theater_play),
-                        style = MaterialTheme.typography.labelLarge
-                    )
-                }
+                Text(
+                    text = if (session.isPlaying) "LEYENDO EN VIVO" else "COMPLETADO",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (session.isPlaying) CyanPresence else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 6.dp)
+                )
                 IconButton(
                     onClick = onNext,
                     enabled = session.activeIndex < session.panels.lastIndex,

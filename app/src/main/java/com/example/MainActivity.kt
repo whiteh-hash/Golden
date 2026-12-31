@@ -87,6 +87,7 @@ import com.example.ui.screens.AuditScreen
 import com.example.ui.screens.CommandScreen
 import com.example.ui.screens.OnboardingTokenScreen
 import com.example.ui.screens.PrivilegesConsentScreen
+import com.example.ui.windows.InAppWindowOverlay
 import com.example.ui.theme.AmberAttention
 import com.example.ui.theme.CapitainTheme
 import com.example.ui.theme.CrimsonRisk
@@ -171,6 +172,7 @@ private fun CapitainRoot(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val shizukuSnapshot by viewModel.shizukuSnapshot.collectAsStateWithLifecycle()
     val amplitude by viewModel.amplitude.collectAsStateWithLifecycle()
+    val activeSpokenSegment by viewModel.activeSpokenSegment.collectAsStateWithLifecycle()
     val conversation by viewModel.conversation.collectAsStateWithLifecycle()
     val consents by viewModel.consents.collectAsStateWithLifecycle()
     val auditLogs by viewModel.auditLogs.collectAsStateWithLifecycle()
@@ -188,7 +190,12 @@ private fun CapitainRoot(
     BackHandler(enabled = drawerState.isOpen) {
         scope.launch { drawerState.close() }
     }
-    BackHandler(enabled = !drawerState.isOpen && uiState.destination != AppDestination.COMMAND) {
+    BackHandler(enabled = !drawerState.isOpen && uiState.floatingWindows.any { !it.isMinimized && it.isMaximized }) {
+        uiState.floatingWindows.firstOrNull { !it.isMinimized && it.isMaximized }?.let {
+            viewModel.toggleMaximizeWindow(it.id)
+        }
+    }
+    BackHandler(enabled = !drawerState.isOpen && uiState.floatingWindows.none { !it.isMinimized && it.isMaximized } && uiState.destination != AppDestination.COMMAND) {
         viewModel.navigate(AppDestination.COMMAND)
     }
 
@@ -351,6 +358,7 @@ private fun CapitainRoot(
                                 uiState = uiState,
                                 shizukuSnapshot = shizukuSnapshot,
                                 amplitude = amplitude,
+                                activeSpokenSegment = activeSpokenSegment,
                                 conversation = conversation,
                                 onOpenMenu = { scope.launch { drawerState.open() } },
                                 onSubmitPrompt = { viewModel.submitPrompt(it) },
@@ -358,8 +366,15 @@ private fun CapitainRoot(
                                 onOpenTokenModal = { viewModel.openTokenModal(true) },
                                 onKillSwitch = { viewModel.killSwitchAll() },
                                 onOpenSystemBriefing = { viewModel.openSystemBriefingReport() },
+                                onOpenUrlInWindow = { url, title ->
+                                    val kind = if (url.contains("youtube", ignoreCase = true) || url.contains("youtu.be", ignoreCase = true)) {
+                                        "youtube"
+                                    } else {
+                                        "web"
+                                    }
+                                    viewModel.openInAppWindow(url, title, kind)
+                                },
                                 onSelectReportIndex = { viewModel.selectReportPanel(it) },
-                                onToggleReportPlay = { viewModel.toggleReportPlayback() },
                                 onRepeatReport = { viewModel.repeatReportPanel() },
                                 onToggleReportPlainText = { viewModel.toggleReportPlainText() },
                                 onChangeReportMode = { viewModel.changeReportMode(it) },
@@ -388,6 +403,18 @@ private fun CapitainRoot(
                     }
                 }
             }
+        }
+
+        if (uiState.floatingWindows.isNotEmpty()) {
+            InAppWindowOverlay(
+                windows = uiState.floatingWindows,
+                onBringToFront = { viewModel.bringWindowToFront(it) },
+                onMoveWindow = { id, x, y -> viewModel.moveWindow(id, x, y) },
+                onResizeWindow = { id, w, h -> viewModel.resizeWindow(id, w, h) },
+                onToggleMinimize = { viewModel.toggleMinimizeWindow(it) },
+                onToggleMaximize = { viewModel.toggleMaximizeWindow(it) },
+                onCloseWindow = { viewModel.closeWindow(it) }
+            )
         }
 
         if (uiState.showTokenModal) {
