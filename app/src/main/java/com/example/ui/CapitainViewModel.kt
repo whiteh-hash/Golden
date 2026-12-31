@@ -302,15 +302,16 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
                 aura = if (needsAura) AuraState(AuraPhase.SEARCHING, 0.14f, "Analizando solicitud") else AuraState()
             )
 
-            val consentedIds = consents.value.values.filter { it.accepted }.map { it.category }.toSet()
+            val snap = shizuku.refreshState()
+            val consentedIds = repository.getAcceptedConsentIds()
             val toolsSchema = toolBus.buildOpenRouterToolsSchema(consentedIds)
-            val messages = buildConversationMessages(input)
+            val messages = buildConversationMessages(input, snap, consentedIds)
             val collectedSources = mutableListOf<Pair<String, String>>()
             val reportPanels = mutableListOf<ReportPanel>()
             var activeModel = tokenStore.getActiveModel()
             var finalText = ""
 
-            for (round in 0 until 4) {
+            for (round in 0 until 5) {
                 val outcome = openRouter.completeWithFailover(
                     token = token,
                     messages = messages,
@@ -376,6 +377,10 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
                             if (isWebOp) {
                                 _uiState.value = _uiState.value.copy(
                                     aura = AuraState(AuraPhase.SEARCHING, 0.2f, "Consultando fuentes web")
+                                )
+                            } else {
+                                _uiState.value = _uiState.value.copy(
+                                    aura = AuraState(AuraPhase.LOADING, 0.5f, "Ejecutando ${call.name}")
                                 )
                             }
                             val result = toolBus.execute(
@@ -622,7 +627,9 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
 
     fun openSystemBriefingReport() {
         val snap = shizuku.refreshState()
-        val consentCount = consents.value.values.count { it.accepted }
+        val consentedIds = consents.value.values.filter { it.accepted }.map { it.category }.toSet()
+        val consentCount = consentedIds.size
+        val activeToolsCount = toolBus.getActiveToolNames(consentedIds, snap.isConnected).size
         val panels = listOf(
             ReportPanel(
                 id = "sys_model",
@@ -644,8 +651,8 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
                 id = "sys_consent",
                 kind = ReportPanelKind.METRIC,
                 eyebrow = "Consentimiento granular",
-                headline = "Categorías autorizadas",
-                body = "Esta aplicación opera estrictamente en espacio de usuario, sin integrarse en /system.",
+                headline = "Categorías y herramientas activas",
+                body = "$activeToolsCount herramientas listas para ejecución directa por voz o texto.",
                 metricValue = "$consentCount / ${ConsentCategory.entries.size}"
             ),
             ReportPanel(
@@ -839,14 +846,18 @@ class CapitainViewModel(application: Application) : AndroidViewModel(application
         _uiState.value = _uiState.value.copy(voiceServiceRunning = false)
     }
 
-    private suspend fun buildConversationMessages(newInput: String): JSONArray {
+    private suspend fun buildConversationMessages(
+        newInput: String,
+        snap: ShizukuSnapshot,
+        consentedIds: Set<String>
+    ): JSONArray {
         val messages = JSONArray()
-        val snap = shizuku.refreshState()
-        val consentedIds = consents.value.values.filter { it.accepted }.map { it.category }.toSet()
         val facts = repository.getAllFacts()
+        val activeToolNames = toolBus.getActiveToolNames(consentedIds, snap.isConnected)
         val systemPrompt = PersonaContract.buildSystemPrompt(
             shizukuSnapshot = snap,
             consentedCategoryIds = consentedIds,
+            activeToolNames = activeToolNames,
             facts = facts,
             deviceModel = "${Build.MANUFACTURER} ${Build.MODEL}",
             androidSdk = Build.VERSION.SDK_INT

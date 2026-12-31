@@ -87,7 +87,8 @@ class OpenRouterClient {
     ): OpenRouterOutcome = withContext(Dispatchers.IO) {
         var lastCode = 0
         var lastMessage = "Sin respuesta de OpenRouter"
-        for (model in MODEL_FAILOVER_POOL) {
+        val pool = if (tools != null && tools.length() > 0) TOOL_MODEL_FAILOVER_POOL else MODEL_FAILOVER_POOL
+        for (model in pool) {
             val outcome = executeStreamingCall(token, model, messages, tools, onStreamDelta)
             when (outcome) {
                 is OpenRouterOutcome.Success -> return@withContext outcome
@@ -226,6 +227,12 @@ class OpenRouterClient {
             "meta-llama/llama-3.3-70b-instruct:free",
             "google/gemini-2.0-flash-exp:free",
             "mistralai/mistral-small-3.1-24b-instruct:free"
+        )
+        val TOOL_MODEL_FAILOVER_POOL = listOf(
+            "meta-llama/llama-3.3-70b-instruct:free",
+            "google/gemini-2.0-flash-exp:free",
+            "mistralai/mistral-small-3.1-24b-instruct:free",
+            "openrouter/free"
         )
     }
 }

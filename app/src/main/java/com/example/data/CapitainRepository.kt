@@ -89,6 +89,10 @@ class CapitainRepository(private val database: CapitainDatabase) {
         return database.consentDao().getByCategory(category)?.accepted == true
     }
 
+    suspend fun getAcceptedConsentIds(): Set<String> {
+        return database.consentDao().getAcceptedCategories().toSet()
+    }
+
     suspend fun recordConsent(category: String, disclosureVersion: String, accepted: Boolean) {
         val now = System.currentTimeMillis()
         val proof = SecureTokenStore.sha256Hex("$category|$disclosureVersion|$accepted|$now")

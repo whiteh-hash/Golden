@@ -45,7 +45,7 @@ class CapitainShellService : ICapitainShellService.Stub() {
 
     override fun getForegroundPackage(): String {
         val raw = execArgv(arrayOf("dumpsys", "activity", "activities"))
-        val regex = Regex("""mResumedActivity:.*?\s([a-zA-Z0-9._]+)/""")
+        val regex = Regex("""(?:topResumedActivity|mResumedActivity|ResumedActivity)[:=].*?\s([a-zA-Z0-9._]+)/""")
         return regex.find(raw)?.groupValues?.getOrNull(1).orEmpty()
     }
 }

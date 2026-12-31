@@ -1,0 +1,309 @@
+package com.example.tools
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+object ToolSchemas {
+    fun getActiveToolNames(
+        consentedCategories: Set<String>,
+        shizukuConnected: Boolean
+    ): List<String> {
+        val names = mutableListOf(
+            "web_search",
+            "web_extract",
+            "device_status",
+            "set_volume",
+            "list_installed_apps"
+        )
+        if (!shizukuConnected) return names
+        if (ConsentCategory.SYSTEM_SETTINGS.id in consentedCategories) {
+            names.addAll(listOf("set_brightness", "set_dnd", "get_system_setting", "set_system_setting"))
+        }
+        if (ConsentCategory.NETWORK_POWER.id in consentedCategories) {
+            names.addAll(listOf("toggle_wifi", "toggle_bluetooth", "battery_whitelist", "set_standby_bucket"))
+        }
+        if (ConsentCategory.APPS_PACKAGES.id in consentedCategories) {
+            names.addAll(listOf("launch_app", "stop_app"))
+        }
+        if (ConsentCategory.DIAGNOSTICS_CAPTURE.id in consentedCategories) {
+            names.addAll(listOf("get_foreground_app", "get_battery_info", "get_ui_dump"))
+        }
+        if (ConsentCategory.UI_INPUT.id in consentedCategories) {
+            names.addAll(listOf("input_tap", "input_swipe", "input_keyevent", "input_text"))
+        }
+        if (ConsentCategory.APP_PERMISSIONS.id in consentedCategories) {
+            names.addAll(listOf("grant_permission", "revoke_permission", "set_appops"))
+        }
+        return names
+    }
+
+    fun buildOpenRouterToolsSchema(consentedCategories: Set<String>): JSONArray {
+        val array = JSONArray()
+        array.put(
+            toolSchema(
+                name = "web_search",
+                description = "Busca información actual en la web sin API keys usando respaldo multi-fuente.",
+                properties = JSONObject()
+                    .put("query", propString("Consulta de búsqueda"))
+                    .put("max_results", propInt("Cantidad máxima entre 1 y 8")),
+                required = listOf("query")
+            )
+        )
+        array.put(
+            toolSchema(
+                name = "web_extract",
+                description = "Extrae y limpia el texto legible de una URL HTTPS pública.",
+                properties = JSONObject().put("url", propString("URL HTTPS completa")),
+                required = listOf("url")
+            )
+        )
+        array.put(
+            toolSchema(
+                name = "device_status",
+                description = "Consulta estado local del dispositivo, brillo actual, volumen multimedia y estado del enlace Shizuku.",
+                properties = JSONObject(),
+                required = emptyList()
+            )
+        )
+        array.put(
+            toolSchema(
+                name = "set_volume",
+                description = "Ajusta el volumen de un canal de audio de 0 a 100 por ciento.",
+                properties = JSONObject()
+                    .put("stream", propInt("3=música, 2=timbre, 4=alarma, 5=notificaciones"))
+                    .put("percent", propInt("Nivel entre 0 y 100")),
+                required = listOf("percent")
+            )
+        )
+        array.put(
+            toolSchema(
+                name = "list_installed_apps",
+                description = "Busca y lista aplicaciones instaladas con su nombre visible y nombre de paquete exacto. Invócala siempre antes de launch_app, stop_app, grant_permission, revoke_permission, battery_whitelist o set_standby_bucket si el usuario dio el nombre común.",
+                properties = JSONObject()
+                    .put("query", propString("Filtro opcional por nombre o paquete (ej. whatsapp, youtube, spotify)")),
+                required = emptyList()
+            )
+        )
+        if (ConsentCategory.SYSTEM_SETTINGS.id in consentedCategories) {
+            array.put(
+                toolSchema(
+                    name = "set_brightness",
+                    description = "Ajusta el brillo de pantalla entre 0 y 255 vía Shizuku.",
+                    properties = JSONObject().put("value", propInt("Valor de brillo 0 a 255")),
+                    required = listOf("value")
+                )
+            )
+            array.put(
+                toolSchema(
+                    name = "set_dnd",
+                    description = "Configura el modo No Molestar vía Shizuku.",
+                    properties = JSONObject().put("mode", propString("off, priority, total_silence o alarms_only")),
+                    required = listOf("mode")
+                )
+            )
+            array.put(
+                toolSchema(
+                    name = "get_system_setting",
+                    description = "Lee un ajuste seguro permitido del sistema (system/global/secure) vía Shizuku.",
+                    properties = JSONObject()
+                        .put("namespace", propString("system, global o secure"))
+                        .put("key", propString("Clave permitida, ej. screen_off_timeout, accelerometer_rotation, screen_brightness_mode, font_scale")),
+                    required = listOf("namespace", "key")
+                )
+            )
+            array.put(
+                toolSchema(
+                    name = "set_system_setting",
+                    description = "Modifica un ajuste seguro permitido del sistema vía Shizuku (tiempo de pantalla, rotación automática, brillo automático, escala de fuente, animaciones, háptica).",
+                    properties = JSONObject()
+                        .put("namespace", propString("system o global"))
+                        .put("key", propString("screen_off_timeout, accelerometer_rotation, screen_brightness_mode, font_scale, window_animation_scale, transition_animation_scale, animator_duration_scale o haptic_feedback_enabled"))
+                        .put("value", propString("Nuevo valor numérico válido")),
+                    required = listOf("namespace", "key", "value")
+                )
+            )
+        }
+        if (ConsentCategory.NETWORK_POWER.id in consentedCategories) {
+            array.put(
+                toolSchema(
+                    name = "toggle_wifi",
+                    description = "Activa o desactiva Wi-Fi vía Shizuku (requiere confirmación).",
+                    properties = JSONObject().put("enabled", propBool("true para activar, false para desactivar")),
+                    required = listOf("enabled")
+                )
+            )
+            array.put(
+                toolSchema(
+                    name = "toggle_bluetooth",
+                    description = "Activa o desactiva Bluetooth vía Shizuku (requiere confirmación).",
+                    properties = JSONObject().put("enabled", propBool("true para activar, false para desactivar")),
+                    required = listOf("enabled")
+                )
+            )
+            array.put(
+                toolSchema(
+                    name = "battery_whitelist",
+                    description = "Excluye un paquete de usuario de restricciones Doze vía Shizuku (requiere confirmación).",
+                    properties = JSONObject().put("package", propString("Nombre exacto de paquete")),
+                    required = listOf("package")
+                )
+            )
+            array.put(
+                toolSchema(
+                    name = "set_standby_bucket",
+                    description = "Ajusta el bucket de reposo de batería de una app de usuario vía Shizuku (requiere confirmación).",
+                    properties = JSONObject()
+                        .put("package", propString("Nombre exacto de paquete"))
+                        .put("bucket", propString("active, working_set, frequent, rare o restricted")),
+                    required = listOf("package", "bucket")
+                )
+            )
+        }
+        if (ConsentCategory.APPS_PACKAGES.id in consentedCategories) {
+            array.put(
+                toolSchema(
+                    name = "launch_app",
+                    description = "Abre una aplicación instalada por su nombre de paquete exacto.",
+                    properties = JSONObject().put("package", propString("Nombre exacto de paquete")),
+                    required = listOf("package")
+                )
+            )
+            array.put(
+                toolSchema(
+                    name = "stop_app",
+                    description = "Detiene forzadamente una aplicación de usuario no protegida vía Shizuku (requiere confirmación).",
+                    properties = JSONObject().put("package", propString("Nombre exacto de paquete")),
+                    required = listOf("package")
+                )
+            )
+        }
+        if (ConsentCategory.DIAGNOSTICS_CAPTURE.id in consentedCategories) {
+            array.put(
+                toolSchema(
+                    name = "get_foreground_app",
+                    description = "Devuelve el paquete actualmente visible en primer plano vía Shizuku.",
+                    properties = JSONObject(),
+                    required = emptyList()
+                )
+            )
+            array.put(
+                toolSchema(
+                    name = "get_battery_info",
+                    description = "Consulta nivel, temperatura, voltaje, carga y salud de batería mediante dumpsys battery vía Shizuku.",
+                    properties = JSONObject(),
+                    required = emptyList()
+                )
+            )
+            array.put(
+                toolSchema(
+                    name = "get_ui_dump",
+                    description = "Inspecciona la jerarquía visible actual de pantalla (uiautomator dump) y devuelve elementos interactivos con texto, descripción y coordenadas centrales (x, y) para input_tap.",
+                    properties = JSONObject(),
+                    required = emptyList()
+                )
+            )
+        }
+        if (ConsentCategory.UI_INPUT.id in consentedCategories) {
+            array.put(
+                toolSchema(
+                    name = "input_tap",
+                    description = "Ejecuta un toque en coordenadas (x, y) sobre aplicaciones no sensibles vía Shizuku (requiere confirmación biométrica). Usa get_ui_dump antes para obtener coordenadas reales.",
+                    properties = JSONObject()
+                        .put("x", propInt("Coordenada X"))
+                        .put("y", propInt("Coordenada Y")),
+                    required = listOf("x", "y")
+                )
+            )
+            array.put(
+                toolSchema(
+                    name = "input_swipe",
+                    description = "Desliza entre (x1, y1) y (x2, y2) sobre aplicaciones no sensibles vía Shizuku (requiere confirmación biométrica).",
+                    properties = JSONObject()
+                        .put("x1", propInt("Inicio X"))
+                        .put("y1", propInt("Inicio Y"))
+                        .put("x2", propInt("Fin X"))
+                        .put("y2", propInt("Fin Y"))
+                        .put("duration_ms", propInt("Duración en ms entre 80 y 1500")),
+                    required = listOf("x1", "y1", "x2", "y2")
+                )
+            )
+            array.put(
+                toolSchema(
+                    name = "input_keyevent",
+                    description = "Envía un código de tecla numérico válido (ej. 3=HOME, 4=BACK, 24=VOL_UP, 25=VOL_DOWN, 85=PLAY_PAUSE) vía Shizuku (requiere confirmación biométrica).",
+                    properties = JSONObject().put("code", propInt("Código keyevent entre 1 y 300")),
+                    required = listOf("code")
+                )
+            )
+            array.put(
+                toolSchema(
+                    name = "input_text",
+                    description = "Escribe texto ASCII simple en el campo enfocado de una app no sensible vía Shizuku (requiere confirmación biométrica).",
+                    properties = JSONObject().put("text", propString("Texto ASCII de máximo 120 caracteres")),
+                    required = listOf("text")
+                )
+            )
+        }
+        if (ConsentCategory.APP_PERMISSIONS.id in consentedCategories) {
+            array.put(
+                toolSchema(
+                    name = "grant_permission",
+                    description = "Otorga un permiso en tiempo de ejecución (android.permission.*) a una app no financiera vía Shizuku (requiere confirmación biométrica).",
+                    properties = JSONObject()
+                        .put("package", propString("Nombre exacto de paquete"))
+                        .put("permission", propString("Permiso android.permission.NOMBRE")),
+                    required = listOf("package", "permission")
+                )
+            )
+            array.put(
+                toolSchema(
+                    name = "revoke_permission",
+                    description = "Revoca un permiso en tiempo de ejecución (android.permission.*) de una app no financiera vía Shizuku (requiere confirmación biométrica).",
+                    properties = JSONObject()
+                        .put("package", propString("Nombre exacto de paquete"))
+                        .put("permission", propString("Permiso android.permission.NOMBRE")),
+                    required = listOf("package", "permission")
+                )
+            )
+            array.put(
+                toolSchema(
+                    name = "set_appops",
+                    description = "Configura una operación AppOps (allow, deny, default, ignore) en una app no financiera vía Shizuku (requiere confirmación biométrica).",
+                    properties = JSONObject()
+                        .put("package", propString("Nombre exacto de paquete"))
+                        .put("op", propString("Nombre AppOps en MAYÚSCULAS"))
+                        .put("mode", propString("allow, deny, default o ignore")),
+                    required = listOf("package", "op", "mode")
+                )
+            )
+        }
+        return array
+    }
+
+    private fun toolSchema(
+        name: String,
+        description: String,
+        properties: JSONObject,
+        required: List<String>
+    ): JSONObject {
+        return JSONObject()
+            .put("type", "function")
+            .put(
+                "function",
+                JSONObject()
+                    .put("name", name)
+                    .put("description", description)
+                    .put(
+                        "parameters",
+                        JSONObject()
+                            .put("type", "object")
+                            .put("properties", properties)
+                            .put("required", JSONArray(required))
+                    )
+            )
+    }
+
+    private fun propString(desc: String) = JSONObject().put("type", "string").put("description", desc)
+    private fun propInt(desc: String) = JSONObject().put("type", "integer").put("description", desc)
+    private fun propBool(desc: String) = JSONObject().put("type", "boolean").put("description", desc)
+}

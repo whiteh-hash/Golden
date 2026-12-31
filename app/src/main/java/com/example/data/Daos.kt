@@ -62,6 +62,9 @@ interface ConsentDao {
     @Query("SELECT * FROM consent_records WHERE category = :category LIMIT 1")
     suspend fun getByCategory(category: String): ConsentRecordEntity?
 
+    @Query("SELECT category FROM consent_records WHERE accepted = 1")
+    suspend fun getAcceptedCategories(): List<String>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(record: ConsentRecordEntity)
 

@@ -244,7 +244,7 @@ class ShizukuGateway(private val context: Context) {
             return@withContext runCatching { svc.foregroundPackage }.getOrDefault("")
         }
         execArgv(arrayOf("dumpsys", "activity", "activities")).getOrNull()?.let { raw ->
-            Regex("""mResumedActivity:.*?\s([a-zA-Z0-9._]+)/""")
+            Regex("""(?:topResumedActivity|mResumedActivity|ResumedActivity)[:=].*?\s([a-zA-Z0-9._]+)/""")
                 .find(raw)?.groupValues?.getOrNull(1).orEmpty()
         }.orEmpty()
     }
